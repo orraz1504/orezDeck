@@ -1,14 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { CardFace, ProblemPrompt, ProblemSteps } from '../components/CardFace'
+import { CardFace, ProblemPrompt, ProblemSteps, type ImageStudy } from '../components/CardFace'
 import { cardEditPath } from '../components/CardRow'
 import { Icon } from '../components/Icon'
 import { RatingButtons } from '../components/RatingButtons'
-import { Button, EmptyState, Kbd, Spinner, useToast } from '../components/ui'
+import { Button, EmptyState, IconButton, Kbd, Sheet, Spinner, useToast } from '../components/ui'
 import promptText from '../../docs/claude-import-prompt.md?raw'
-import { logReview, prefetchImages, updateCard, updateDeck, useCards, useDeck } from '../data/store'
+import {
+  applyDeletion,
+  deleteImages,
+  logReview,
+  prefetchImages,
+  restoreDeleted,
+  storedDeckData,
+  updateCard,
+  updateDeck,
+  useCards,
+  useDeck,
+} from '../data/store'
+import { planCardDeletion } from '../lib/notes'
+import { suggestImageRating, targetMasks, type ImageAttempt } from '../lib/occlusion'
 import {
   applyRating,
+  dropCard,
   isRoundComplete,
   nextCard,
   nextVariant,
@@ -29,6 +43,8 @@ import { useSwipe } from '../lib/useSwipe'
 
 const MODE_LABEL: Record<StudyMode, string> = { continue: 'המשך סבב', weak: 'רק חלשים', all: 'עבור על הכל' }
 const RATING_KEYS: Rating[] = ['again', 'hard', 'good', 'easy']
+/** How long "ביטול" is offered after deleting a card during a session. */
+const UNDO_MS = 6000
 
 export interface SessionSummary {
   deckId: string
@@ -103,7 +119,7 @@ export function StudyPage() {
   const { deckId = '' } = useParams()
   const [params] = useSearchParams()
   const { deck, loading: deckLoading } = useDeck(deckId)
-  const { cards, loading } = useCards(deckId)
+  const { cards, notes, loading } = useCards(deckId)
   const { mode, size, tag } = parseParams(params)
 
   if (loading || deckLoading) {
@@ -130,6 +146,7 @@ export function StudyPage() {
       key={`${parkKey}:${params.get('n') ?? ''}`}
       deck={deck}
       cards={cards}
+      noteIds={new Set(notes.map((n) => n.id))}
       mode={mode}
       size={size}
       tag={tag}
@@ -142,6 +159,7 @@ export function StudyPage() {
 function Session({
   deck,
   cards,
+  noteIds,
   mode,
   size,
   tag,
@@ -150,6 +168,8 @@ function Session({
 }: {
   deck: Deck
   cards: Card[]
+  /** Ids of the deck's image note docs (older image notes have none). */
+  noteIds: ReadonlySet<string>
   mode: StudyMode
   size: SessionSize
   tag: string | null
@@ -163,10 +183,13 @@ function Session({
 
   /** Progress written during this session (the listener may lag a tick behind). */
   const written = useRef(new Map<string, CardProgress & Partial<Pick<Card, 'lapsesSinceEdit' | 'lastAnswerMs'>>>())
+  /** Cards deleted in this session (the listener may not have caught up yet). */
+  const deleted = useRef(new Set<string>())
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards])
   /** Card lookup with the latest progress; undefined = deleted. */
   const infoRef = useRef<(id: string) => SchedCard | undefined>(() => undefined)
   infoRef.current = (id) => {
+    if (deleted.current.has(id)) return undefined
     const c = byId.get(id)
     return c && { ...c, ...written.current.get(id) }
   }
@@ -219,7 +242,28 @@ function Session({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan])
 
-  const current = session.current ? byId.get(session.current.id) : undefined
+  const current = session.current && !deleted.current.has(session.current.id) ? byId.get(session.current.id) : undefined
+
+  /* ── Image cards: what was typed / tapped, and boxes already asked this session ── */
+  const [attempt, setAttempt] = useState<ImageAttempt>({})
+  /** noteId → target keys shown this session (hide-one cards keep those boxes covered). */
+  const [asked, setAsked] = useState<Record<string, string[]>>({})
+  useEffect(() => {
+    setAttempt({})
+    const c = session.current ? byId.get(session.current.id) : undefined
+    if (c?.type === 'image' && c.noteId && c.maskId) {
+      const note = c.noteId
+      const key = c.maskId
+      setAsked((a) => (a[note]?.includes(key) ? a : { ...a, [note]: [...(a[note] ?? []), key] }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.shownCount])
+  const covered = useMemo(() => {
+    if (current?.type !== 'image' || !current.noteId) return undefined
+    const keys = (asked[current.noteId] ?? []).filter((k) => k !== current.maskId)
+    return new Set(keys.flatMap((k) => targetMasks(current.masks, k).map((m) => m.id)))
+  }, [current, asked])
+  const suggested = revealed && current ? suggestImageRating(current, attempt) : undefined
   // The card on screen was deleted (e.g. in another tab): move on.
   useEffect(() => {
     if (session.current && !byId.has(session.current.id)) setSession((s) => nextCard({ ...s, current: null }, info, Date.now()))
@@ -348,11 +392,72 @@ function Session({
       setRevealed(false)
       setEntry('enter')
       setStepsShown(0)
+      setAttempt({})
       if (!next.current) finish(next)
       else setSession(next)
     },
     [current, plan.round, variantIndex, deckId, session, finish, info, slowGoodAsHard],
   )
+
+  /* ── Deleting the card on screen (both sides) ── */
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [undo, setUndo] = useState<{ text: string; run: () => void } | null>(null)
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const siblings = current?.noteId ? cards.filter((c) => c.noteId === current.noteId && !deleted.current.has(c.id)) : []
+
+  /**
+   * Deletes the current card (or its whole note). The session moves on at once: the card isn't
+   * counted as answered, isn't logged, and its repeats are dropped (scheduler dropCard). For a few
+   * seconds "ביטול" puts the stored docs back as they were; images are deleted only after that.
+   */
+  const deleteCurrent = (whole: boolean) => {
+    if (!current) return
+    setDeleteOpen(false)
+    const doomed = whole ? siblings : [current]
+    const live = cards.filter((c) => !deleted.current.has(c.id))
+    // A single image card takes its box with it (and the box's other-direction card), so saving
+    // the image in the editor later doesn't bring it back.
+    const del = planCardDeletion(doomed, live, noteIds, !whole && current.type === 'image')
+    const stored = storedDeckData(deckId)
+    const touched = new Set([...del.cards, ...del.cardMasks.map((c) => c.id)])
+    const backup = {
+      cards: stored.cards.filter((c) => touched.has(c.id)),
+      notes: stored.notes.filter((n) => del.deleteNotes.includes(n.id) || del.notes.some((x) => x.id === n.id)),
+    }
+    void applyDeletion(deckId, del, { keepImages: true })
+
+    del.cards.forEach((id) => deleted.current.add(id))
+    const now = Date.now()
+    const order = [...del.cards.filter((id) => id !== current.id), ...(del.cards.includes(current.id) ? [current.id] : [])]
+    const next = order.reduce((s, id) => dropCard(s, { id, noteId: byId.get(id)?.noteId }, info, now), session)
+    if (flipTimer.current) clearTimeout(flipTimer.current)
+    setRevealed(false)
+    setFlipping(false)
+    setEntry('enter')
+    setStepsShown(0)
+    setAttempt({})
+
+    if (undoTimer.current) clearTimeout(undoTimer.current)
+    const images = del.images
+    // Not cleared on unmount: leaving the screen just ends the undo window.
+    undoTimer.current = setTimeout(() => {
+      setUndo(null)
+      deleteImages(images)
+    }, UNDO_MS)
+    setUndo({
+      text: del.cards.length === 1 ? 'הכרטיס נמחק' : `נמחקו ${del.cards.length} כרטיסים`,
+      run: () => {
+        if (undoTimer.current) clearTimeout(undoTimer.current)
+        setUndo(null)
+        del.cards.forEach((id) => deleted.current.delete(id))
+        void restoreDeleted(deckId, backup.cards, backup.notes)
+        showToast('הכרטיס שוחזר (הוא יופיע בסשנים הבאים)')
+      },
+    })
+
+    if (!next.current) finish(next)
+    else setSession(next)
+  }
 
   /** "ערוך עכשיו": park the session, open the editor, come back here after saving. */
   const editNow = () => {
@@ -378,6 +483,9 @@ function Session({
     else rate(dir === 'right' ? 'good' : 'again')
   }
 
+  const imageStudy: ImageStudy | undefined =
+    current?.type === 'image' ? { covered: current.occlusionMode === 'hideOne' ? covered : undefined, attempt, setAttempt, submit: () => reveal() } : undefined
+
   /** Leaving before the end: the summary (setting, if anything was rated), else back to the deck. */
   const wantsSummary = quitSummary && session.answered > 0
   const quit = useCallback(() => {
@@ -389,6 +497,7 @@ function Session({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (deleteOpen) return // the sheet handles Esc itself
       if (e.key === 'Escape') quit()
       else if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault()
@@ -399,7 +508,7 @@ function Session({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [revealed, reveal, rate, quit])
+  }, [revealed, reveal, rate, quit, deleteOpen])
 
   if (!current) {
     // Nothing to study (empty pool), or every remaining card was deleted.
@@ -453,6 +562,7 @@ function Session({
             · {MODE_LABEL[mode]}
           </span>
         </div>
+        <IconButton icon="trash" label="מחיקת הכרטיס" className="study__delete" onClick={() => setDeleteOpen(true)} />
         <div className="study__left">
           נותרו <span className="num">{left}</span>
           {repeats > 0 && (
@@ -485,7 +595,7 @@ function Session({
               style={swipe.dx ? { transform: `translateX(${swipe.dx}px) rotate(${swipe.dx / 40}deg)`, transition: 'none' } : undefined}
             >
               <div key={`${current.id}:${revealed}`} className={flipping ? 'flip-out' : entry === 'flip' ? 'flip-in' : 'card-enter'}>
-                <CardFace card={current} revealed={revealed} />
+                <CardFace card={current} revealed={revealed} image={imageStudy} />
               </div>
               {revealed && Math.abs(swipe.dx) > 30 && (
                 <span className={`swipe-badge swipe-badge--${swipe.dx > 0 ? 'good' : 'again'}`} style={{ opacity: Math.min(1, (Math.abs(swipe.dx) - 30) / 60) }}>
@@ -512,6 +622,7 @@ function Session({
         {revealed ? (
           <RatingButtons
             onRate={rate}
+            suggested={suggested}
             problem={current.type === 'problem'}
             repeats={{
               again: session.current?.kind !== 'final',
@@ -554,7 +665,41 @@ function Session({
           </>
         )}
       </div>
-      {toast}
+      {deleteOpen && (
+        <Sheet title="למחוק את הכרטיס?" onClose={() => setDeleteOpen(false)}>
+          <div className="stack" style={{ gap: 10 }}>
+            <div className="muted" style={{ fontSize: 14.5, lineHeight: 1.6 }}>
+              {current.type === 'image'
+                ? 'המלבן יוסר מהתמונה, יחד עם הכרטיסים שלו.'
+                : current.type === 'cloze'
+                  ? 'רק ההשלמה הזו תימחק. אם תשמרו שוב את הטקסט בעורך, היא תיווצר מחדש.'
+                  : 'הכרטיס וההתקדמות שלו יימחקו.'}{' '}
+              אפשר לבטל בשניות הראשונות.
+            </div>
+            <Button variant="danger" size="lg" block icon="trash" onClick={() => deleteCurrent(false)}>
+              מחיקת הכרטיס
+            </Button>
+            {siblings.length > 1 && (current.type === 'image' || current.type === 'cloze') && (
+              <Button size="lg" block onClick={() => deleteCurrent(true)} style={{ color: 'var(--again)' }}>
+                {current.type === 'image' ? `מחיקת התמונה וכל ${siblings.length} הכרטיסים שלה` : `מחיקת הטקסט וכל ${siblings.length} ההשלמות שלו`}
+              </Button>
+            )}
+            <Button variant="ghost" size="lg" block onClick={() => setDeleteOpen(false)}>
+              ביטול
+            </Button>
+          </div>
+        </Sheet>
+      )}
+      {undo ? (
+        <div className="toast toast--action" role="status">
+          <span>{undo.text}</span>
+          <button type="button" className="link-btn toast__action" onClick={undo.run}>
+            ביטול
+          </button>
+        </div>
+      ) : (
+        toast
+      )}
     </div>
   )
 }

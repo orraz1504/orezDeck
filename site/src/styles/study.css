@@ -1785,3 +1785,147 @@ math-field.math-editor__field {
     margin-inline: auto;
   }
 }
+
+/* ───────────────────────── Image cards: study additions ───────────────────────── */
+
+/* Hint written in the "?" box (e.g. "שריר") */
+.occ-mask__hint {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* "Where is …?" question: the image takes a tap */
+.occ-stage--tap {
+  cursor: crosshair;
+}
+
+/* Where the tap landed (answer side) */
+.occ-tap {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 2px currentColor, 0 1px 4px rgb(0 0 0 / 0.35);
+  background: currentColor;
+  pointer-events: none;
+}
+
+.occ-tap--hit {
+  color: var(--good);
+}
+
+.occ-tap--miss {
+  color: var(--again);
+}
+
+.occ-face__hint {
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+/* Typed answer (question side) */
+.occ-type {
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.occ-type .input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+}
+
+.occ-answer {
+  gap: 8px;
+  padding: 0 6px;
+}
+
+.occ-answer__label {
+  gap: 8px;
+  font-size: 16px;
+  align-items: center;
+}
+
+.occ-answer__toggle {
+  align-self: flex-start;
+  font-size: 0.875rem;
+  color: var(--accent);
+}
+
+.occ-verdict {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.occ-verdict--good {
+  color: var(--good);
+}
+
+.occ-verdict--hard {
+  color: var(--hard);
+}
+
+.occ-verdict--again {
+  color: var(--again);
+}
+
+/* The rating the app suggests after typing / tapping */
+.rating__btn--suggested {
+  box-shadow: 0 0 0 2px currentColor;
+}
+
+.rating__hint {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 6px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+/* Delete in the study bar */
+.study__delete {
+  color: var(--ink3);
+}
+
+/* Toast with an action ("ביטול" after deleting) */
+.toast--action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.toast__action {
+  color: var(--bg);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+/* Image editor: per-box details and image-wide options */
+.occ-details {
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.occ-group-tag {
+  font: 600 0.6875rem var(--font-mono);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.occ-rect--group {
+  border-style: dashed;
+}
+
+.occ-rect--pick {
+  border: 2px dashed var(--accent);
+}

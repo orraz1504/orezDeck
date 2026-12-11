@@ -3,6 +3,7 @@ import { STUDY } from './studyConfig'
 import type { Rating } from './types'
 import {
   applyRating,
+  dropCard,
   isRoundComplete,
   isSlowGood,
   isWeakCard,
@@ -504,5 +505,141 @@ describe('nextVariant', () => {
     expect(nextVariant(4, 0)).toBe(1)
     expect(nextVariant(4, 3)).toBe(0)
     expect(nextVariant(1, 0)).toBe(0)
+  })
+})
+
+/* ───────────────────────── Siblings per session ───────────────────────── */
+
+describe('sibling cap (maxSiblingsPerSession)', () => {
+  const CAP = STUDY.maxSiblingsPerSession
+
+  it('plans at most CAP cards of one note; the rest wait for the next session', () => {
+    const image = Array.from({ length: 10 }, (_, i) => card({ id: `m${i}`, noteId: 'img' }))
+    const others = Array.from({ length: 6 }, () => card())
+    const p = plan([...image, ...others], 1, 'continue', 50)
+    expect(p.quota).toBe(CAP + 6)
+    expect(p.ids.filter((id) => id.startsWith('m'))).toHaveLength(CAP)
+    expect(p.ids).toHaveLength(CAP + 6)
+  })
+
+  it('the cap holds in a real session, repeats of a shown card are not counted', () => {
+    const image = Array.from({ length: 8 }, (_, i) => card({ id: `m${i}`, noteId: 'img' }))
+    const cards = [...image, ...Array.from({ length: 4 }, () => card())]
+    let firstSibling: string | null = null
+    const run = runSession(plan(cards, 1, 'continue', 50), cards, (id) => {
+      if (!firstSibling && id.startsWith('m')) firstSibling = id
+      return id === firstSibling ? 'again' : 'good'
+    }, 4 * MIN)
+    const planned = run.shown.filter((x) => x.kind === 'planned' && x.id.startsWith('m'))
+    expect(new Set(planned.map((x) => x.id)).size).toBe(CAP)
+    // "שוב" cards still come back.
+    expect(run.shown.filter((x) => x.id === firstSibling).length).toBeGreaterThan(1)
+    expect(plannedLeft(run.state)).toBe(0)
+  })
+
+  it('a session of one big image ends after CAP cards, with nothing left over on the counter', () => {
+    const cards = Array.from({ length: 12 }, (_, i) => card({ id: `m${i}`, noteId: 'img' }))
+    const p = plan(cards, 1, 'continue', 50)
+    expect(p.quota).toBe(CAP)
+    const run = runSession(p, cards, () => 'good')
+    expect(run.shown).toHaveLength(CAP)
+    expect(run.state.current).toBeNull()
+  })
+
+  it('a parked session from before the cap (no noteShown) still works', () => {
+    const cards = [card({ id: 'a', noteId: 'n' }), card({ id: 'b' })]
+    const s = startSession(plan(cards, 1, 'continue', 50))
+    delete (s as Partial<SessionState>).noteShown
+    expect(nextCard(s, lookup(cards), NOW).current).not.toBeNull()
+  })
+})
+
+/* ───────────────────────── Deleting during a session ───────────────────────── */
+
+describe('dropCard (card deleted during the session)', () => {
+  /** The session after showing the first card, with `gone` hidden from the lookup. */
+  const setup = () => {
+    const cards = Array.from({ length: 6 }, (_, i) => card({ id: `d${i}` }))
+    const p = plan(cards, 1, 'continue', 3 as 20) // a 3-card session
+    const live = new Map(cards.map((c) => [c.id, c]))
+    const info = (id: string) => live.get(id)
+    return { cards, p, live, info }
+  }
+
+  it('the current planned card: the next card comes, the deleted one is not answered, and its slot is refilled', () => {
+    const { p, live, info } = setup()
+    const s0 = nextCard(startSession(p), info, NOW)
+    const gone = s0.current!.id
+    const doomed = live.get(gone)!
+    live.delete(gone)
+    const s1 = dropCard(s0, doomed, info, NOW)
+    expect(s1.current).not.toBeNull()
+    expect(s1.current!.id).not.toBe(gone)
+    expect(s1.answered).toBe(0)
+    expect(s1.done).not.toContain(gone)
+    // Still three planned cards in all: the deleted one doesn't use up a slot.
+    expect(plannedLeft(s1) + 1).toBe(3)
+    expect(s1.quota).toBe(3)
+  })
+
+  it('drops its pending repeats and its place among the "שוב" cards', () => {
+    const { p, live, info } = setup()
+    let s = nextCard(startSession(p), info, NOW)
+    const first = s.current!.id
+    s = rateCurrent(s, 'again', info, NOW, fixed(0))
+    expect(s.pending.map((x) => x.id)).toContain(first)
+    expect(repeatsLeft(s)).toBe(1)
+    const doomed = live.get(first)!
+    live.delete(first)
+    const after = dropCard(s, doomed, info, NOW)
+    expect(after.pending.map((x) => x.id)).not.toContain(first)
+    expect(after.againOpen).not.toContain(first)
+    expect(repeatsLeft(after)).toBe(0)
+    // The card on screen (someone else) stays.
+    expect(after.current).toEqual(s.current)
+    // Answered count is the earlier rating only.
+    expect(after.answered).toBe(1)
+  })
+
+  it('the session still ends cleanly: "left" reaches 0 when no other card can fill the slot', () => {
+    const cards = [card({ id: 'x1' }), card({ id: 'x2' })]
+    const live = new Map(cards.map((c) => [c.id, c]))
+    const info = (id: string) => live.get(id)
+    let s = nextCard(startSession(plan(cards, 1, 'continue', 'all')), info, NOW)
+    const gone = s.current!.id
+    const doomed = live.get(gone)!
+    live.delete(gone)
+    s = dropCard(s, doomed, info, NOW)
+    expect(s.quota).toBe(1)
+    expect(plannedLeft(s)).toBe(0) // the other card is on screen
+    s = rateCurrent(s, 'good', info, NOW)
+    expect(s.current).toBeNull()
+  })
+
+  it('deleting a repeat on screen during the end phase moves on', () => {
+    const cards = [card({ id: 'r1' })]
+    const live = new Map(cards.map((c) => [c.id, c]))
+    const info = (id: string) => live.get(id)
+    let s = nextCard(startSession(plan(cards, 1, 'continue', 'all')), info, NOW)
+    s = rateCurrent(s, 'again', info, NOW, fixed(0))
+    expect(s.current?.kind).toBe('final')
+    live.delete('r1')
+    s = dropCard(s, cards[0], info, NOW)
+    expect(s.current).toBeNull()
+    expect(s.answered).toBe(1)
+  })
+
+  it('gives the note its sibling slot back', () => {
+    const cards = Array.from({ length: 6 }, (_, i) => card({ id: `s${i}`, noteId: 'img' }))
+    const live = new Map(cards.map((c) => [c.id, c]))
+    const info = (id: string) => live.get(id)
+    const s0 = nextCard(startSession(plan(cards, 1, 'continue', 50)), info, NOW)
+    expect(s0.quota).toBe(STUDY.maxSiblingsPerSession)
+    const gone = s0.current!.id
+    const doomed = live.get(gone)!
+    live.delete(gone)
+    const s1 = dropCard(s0, doomed, info, NOW)
+    expect(s1.noteShown?.img).toBe(1)
+    expect(s1.quota).toBe(STUDY.maxSiblingsPerSession)
   })
 })

@@ -1,14 +1,16 @@
 import { useState, type CSSProperties } from 'react'
-import { useImage } from '../data/store'
+import { useHiresImage, useImage } from '../data/store'
+import { checkAnswer, type AnswerVerdict } from '../lib/answerMatch'
 import { plainBidi } from '../lib/bidi'
 import { answerFit, questionFit } from '../lib/fit'
+import { DEFAULT_PROMPT, hitTarget, targetLabel, targetMasks, targetNumber, wantsTyping, type ImageAttempt } from '../lib/occlusion'
 import type { Card, ProblemVariant } from '../lib/types'
+import { useMedia } from '../lib/useMedia'
 import { Icon } from './Icon'
 import { OcclusionImage } from './OcclusionImage'
 import { RichText } from './RichText'
+import { Button } from './ui'
 import { ZoomViewer } from './ZoomViewer'
-
-const MODE_LABEL = { hideOne: 'הסתר אחד', hideAll: 'הסתר הכל, חשוף אחד' } as const
 
 /** CSS variables that scale the question / answer text to the amount of content. */
 function fitVars(q: string | undefined, a: string | undefined): CSSProperties {
@@ -30,8 +32,8 @@ function PlainLine({ text, className }: { text: string; className?: string }) {
 }
 
 /** One side of a basic / cloze / image card, as shown in the study screen and editor preview. */
-export function CardFace({ card, revealed }: { card: Card; revealed: boolean }) {
-  if (card.type === 'image') return <ImageFace card={card} revealed={revealed} />
+export function CardFace({ card, revealed, image }: { card: Card; revealed: boolean; image?: ImageStudy }) {
+  if (card.type === 'image') return <ImageFace card={card} revealed={revealed} study={image} />
 
   if (card.type === 'cloze') {
     return (
@@ -74,48 +76,171 @@ export function CardFace({ card, revealed }: { card: Card; revealed: boolean }) 
   )
 }
 
-function ImageFace({ card, revealed }: { card: Card; revealed: boolean }) {
-  const img = useImage(card.imageId)
-  const mode = card.occlusionMode ?? 'hideOne'
-  const target = card.masks?.find((m) => m.id === card.maskId)
+/** Study-screen state of an image card (the editor preview has none). */
+export interface ImageStudy {
+  /** Hide one: box ids of the image already asked this session, kept covered. */
+  covered?: ReadonlySet<string>
+  attempt: ImageAttempt
+  setAttempt: (a: ImageAttempt) => void
+  /** Reveal the answer (after typing / tapping). */
+  submit: () => void
+}
+
+const VERDICT: Record<AnswerVerdict, { text: string; tone: string }> = {
+  correct: { text: 'נכון', tone: 'good' },
+  close: { text: 'כמעט: שגיאת כתיב קטנה', tone: 'hard' },
+  wrong: { text: 'לא נכון', tone: 'again' },
+  empty: { text: 'לא נכתבה תשובה', tone: 'again' },
+}
+
+function ImageFace({ card, revealed, study }: { card: Card; revealed: boolean; study?: ImageStudy }) {
   const [zoom, setZoom] = useState(false)
-  const image = (
+  const [showAll, setShowAll] = useState(false)
+  const [fits, setFits] = useState(true)
+  const img = useImage(card.imageId)
+  const zoomed = useHiresImage(card.imageId, zoom)
+  const touch = useMedia('(pointer: coarse)')
+  const mode = card.occlusionMode ?? 'hideOne'
+  const direction = card.direction ?? 'name'
+  const masks = card.masks ?? []
+  const targets = targetMasks(masks, card.maskId)
+  const label = targetLabel(targets)
+  const number = targetNumber(masks, card.maskId)
+  const attempt = study?.attempt
+  const typing = !!study && wantsTyping(card)
+  const tap = revealed && attempt?.tap ? { ...attempt.tap, hit: hitTarget(targets, attempt.tap) } : undefined
+  const verdict = revealed && typing && attempt?.typed !== undefined ? checkAnswer(attempt.typed, targets.map((m) => m.label)) : undefined
+  const othersCovered = masks.some((m) => !targets.includes(m) && (direction === 'locate' || mode === 'hideAll' || study?.covered?.has(m.id)))
+  const prompt = direction === 'locate' && label ? `איפה ${label}?` : card.prompt || DEFAULT_PROMPT
+  const notes = [...new Set(targets.map((m) => m.note?.trim()).filter((x): x is string => !!x))]
+  const onTap = !revealed && direction === 'locate' && study ? (p: { x: number; y: number }) => (study.setAttempt({ tap: p }), study.submit()) : undefined
+
+  const image = (src: string | null, w: number | undefined, h: number | undefined, main: boolean) => (
     <OcclusionImage
-      src={img.src}
-      width={img.width}
-      height={img.height}
-      masks={card.masks ?? []}
-      targetId={card.maskId}
+      src={src}
+      width={w}
+      height={h}
+      masks={masks}
+      targetKey={card.maskId}
       mode={mode}
       revealStyle={card.revealStyle}
       revealed={revealed}
+      direction={direction}
+      covered={study?.covered}
+      showAll={showAll}
+      onTap={main ? onTap : undefined}
+      tap={tap}
+      onLabelFit={main ? setFits : undefined}
       caption={img.loading ? 'טוען תמונה…' : img.missing ? 'תמונה לדוגמה' : undefined}
     />
   )
   const aspect = img.width && img.height ? img.width / img.height : 1
+  // The label is shown once: in its box when it fits (typed-label style), otherwise here.
+  const labelBelow = direction === 'name' && !!label && (card.revealStyle === 'image' || !fits)
   return (
     <div className="study-card study-card--tight">
       <div className="study-card__head" style={{ padding: '0 4px' }}>
-        <PlainLine text={card.prompt || 'מה המבנה המסומן?'} />
-        <span style={{ color: 'var(--hard)' }}>{MODE_LABEL[mode]}</span>
+        <PlainLine text={prompt} />
       </div>
-      <div className="occ-zoomable occ-fit" style={{ '--aspect': aspect } as CSSProperties}>
-        {image}
+      <div
+        className="occ-zoomable occ-fit"
+        style={{ '--aspect': aspect } as CSSProperties}
+        onClick={
+          revealed && othersCovered
+            ? (e) => {
+                // Answer side: a tap on the image shows / hides the other boxes (instead of flipping back).
+                e.stopPropagation()
+                setShowAll((v) => !v)
+              }
+            : undefined
+        }
+      >
+        {image(img.src, img.width, img.height, true)}
         {img.src && (
-          <button type="button" className="occ-zoom-btn" aria-label="הגדלת התמונה" onClick={() => setZoom(true)}>
+          <button
+            type="button"
+            className="occ-zoom-btn"
+            aria-label="הגדלת התמונה"
+            onClick={(e) => {
+              e.stopPropagation()
+              setZoom(true)
+            }}
+          >
             <Icon name="zoom" size={20} />
           </button>
         )}
       </div>
       {zoom && (
         <ZoomViewer onClose={() => setZoom(false)}>
-          <div style={{ width: `min(100%, calc((100dvh - 80px) * ${aspect}))` }}>{image}</div>
+          <div style={{ width: `min(100%, calc((100dvh - 80px) * ${aspect}))` }}>{image(zoomed.src ?? img.src, img.width, img.height, false)}</div>
         </ZoomViewer>
       )}
-      {/* The label (typed, or the text OCR recognised) under the image, for both reveal styles. */}
-      {revealed && target?.label && (
-        <div style={{ fontSize: 16, padding: '0 6px' }} dir="auto">
-          <bdi>{target.label}</bdi>
+      {!revealed && direction === 'locate' && study && <div className="faint occ-face__hint">הקישו על המקום בתמונה</div>}
+      {!revealed && typing && study && (
+        <form
+          className="row occ-type"
+          onClick={(e) => e.stopPropagation()}
+          onSubmit={(e) => {
+            e.preventDefault()
+            study.submit()
+          }}
+        >
+          <input
+            className="input"
+            dir="auto"
+            autoFocus={!touch}
+            enterKeyHint="done"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            aria-label="התשובה"
+            placeholder="מה מוסתר כאן?"
+            value={attempt?.typed ?? ''}
+            onChange={(e) => study.setAttempt({ typed: e.target.value })}
+          />
+          <Button type="submit" variant="primary">
+            בדיקה
+          </Button>
+        </form>
+      )}
+      {revealed && (
+        <div className="stack occ-answer">
+          {labelBelow && (
+            <div className="row occ-answer__label">
+              {card.revealStyle !== 'image' && <span className="occ-num">{number}</span>}
+              <bdi>{label}</bdi>
+            </div>
+          )}
+          {tap && (
+            <div className={`occ-verdict occ-verdict--${tap.hit ? 'good' : 'again'}`}>{tap.hit ? 'בול, זה המקום' : 'לא שם. המקום הנכון מסומן'}</div>
+          )}
+          {direction === 'locate' && !tap && study && <div className="faint">לא סומן מקום</div>}
+          {verdict && (
+            <div className={`occ-verdict occ-verdict--${VERDICT[verdict].tone}`}>
+              {verdict !== 'empty' && (
+                <>
+                  <bdi dir="auto">{attempt?.typed}</bdi> ·{' '}
+                </>
+              )}
+              {VERDICT[verdict].text}
+            </div>
+          )}
+          {othersCovered && (
+            <button
+              type="button"
+              className="link-btn occ-answer__toggle"
+              onClick={(e) => {
+                e.stopPropagation()
+                setShowAll((v) => !v)
+              }}
+            >
+              {showAll ? 'הסתרת שאר התוויות' : 'הצגת כל התמונה'}
+            </button>
+          )}
+          {notes.map((n, i) => (
+            <RichText key={i} className="study-card__note" text={n} />
+          ))}
+          {card.extra?.trim() && <RichText className="study-card__note" text={card.extra} />}
         </div>
       )}
     </div>

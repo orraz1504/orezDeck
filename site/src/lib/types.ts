@@ -47,11 +47,47 @@ export interface Mask {
   label: string
   /** Missing on masks saved before OCR existed. */
   source?: MaskSource
+  /** Shown in the "?" box on the question side, e.g. "שריר". */
+  hint?: string
+  /** Markdown + KaTeX, shown on the answer side of this box's card. */
+  note?: string
+  /** Boxes with the same group are asked together, as one card. */
+  group?: string
 }
 
-/** Limits shared with firestore.rules (validMasks / validMask). */
+/** Limits shared with firestore.rules (validMasks / validMask) and the backup validator. */
 export const MAX_MASKS = 100
 export const MAX_LABEL = 200
+export const MAX_HINT = 60
+export const MAX_MASK_NOTE = 2000
+export const MAX_GROUP = 40
+export const MAX_EXTRA = 20000
+
+/** "Name it" (default) or "where is it?" (tap the image). */
+export type ImageDirection = 'name' | 'locate'
+
+/**
+ * users/{uid}/decks/{deckId}/notes/{noteId}: one occluded image and its boxes. Its cards keep
+ * only what tells them apart (maskId = target key, direction) and their progress.
+ * Older image cards have no note doc and carry these fields themselves (see withNote).
+ */
+export interface ImageNote {
+  id: string
+  type: 'image'
+  imageId: string
+  masks: Mask[]
+  occlusionMode: OcclusionMode
+  revealStyle: RevealStyle
+  prompt: string
+  /** Markdown + KaTeX shown on the answer side of every card of the image. */
+  extra?: string
+  /** Also make a "where is …?" card for every labelled target. */
+  locate?: boolean
+  /** Type the answer before revealing it. */
+  typeAnswer?: boolean
+  tags: string[]
+  createdAt: number
+}
 
 export interface ProblemStep {
   title: string
@@ -101,17 +137,24 @@ export interface Card extends CardProgress {
   clozeIndex?: number
   // `back` doubles as the optional "note on the answer side" for cloze.
 
-  // image
+  // image — stored on the card: imageId, maskId, direction. The rest comes from the note doc
+  // (merged in by the store) or, on cards saved before note docs existed, from the card itself.
   imageId?: string
   masks?: Mask[]
-  /** id of the mask this card asks about */
+  /** The target this card asks about: a mask id, or "g:<group>" for a group of boxes (see lib/occlusion). */
   maskId?: string
-  /** Index of that mask in `masks` (lets firestore.rules validate it). Missing on older cards. */
+  /** Index of that mask in `masks` (lets firestore.rules validate it). Only on older cards. */
   maskIndex?: number
+  /** Missing = 'name'. */
+  direction?: ImageDirection
   occlusionMode?: OcclusionMode
   revealStyle?: RevealStyle
   /** prompt shown above the image, e.g. "מה המבנה המסומן?" */
   prompt?: string
+  /** From the note doc (never stored on a card). */
+  extra?: string
+  locate?: boolean
+  typeAnswer?: boolean
 
   // problem
   group?: string
@@ -126,6 +169,14 @@ export interface StoredImage {
   data: string // data URL, base64 WebP
   width: number
   height: number
+  /** A sharper copy for zooming, split over images/{id}/chunks/{0…chunks-1} (see lib/image). */
+  hires?: HiresMeta
+}
+
+export interface HiresMeta {
+  width: number
+  height: number
+  chunks: number
 }
 
 /** users/{uid}/reviews/{id} */

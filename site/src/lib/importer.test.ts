@@ -208,9 +208,9 @@ describe('image cards (JSON + image files)', () => {
     expect(cardsToImport(rows, false)).toHaveLength(1)
   })
 
-  it('defaults to hide one, and reads percentage boxes', () => {
+  it('defaults to hide all, and reads percentage boxes', () => {
     const { rows } = parseJsonImport(json)
-    expect(rows[1].image?.mode).toBe('hideOne')
+    expect(rows[1].image?.mode).toBe('hideAll')
     expect(rows[1].image?.masks[0].box).toEqual({ x: 0.1, y: 0.2, w: 0.3, h: 0.25 })
   })
 

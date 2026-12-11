@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { applyNotePlan, newId, saveImage } from '../data/store'
-import { compressImage } from '../lib/image'
+import { compressImageSet } from '../lib/image'
 import type { OcrStage } from '../lib/ocr/engine'
 import { finalMasks, masksFromDetected, masksFromSnap } from '../lib/ocr/review'
 import { snapMasks } from '../lib/ocr/snap'
 import { planOcclusionNote } from '../lib/notes'
+import { targetsOf } from '../lib/occlusion'
 import { OcrReview, type ReviewDraft } from './OcrReview'
 import type { QueueItem } from './queueItem'
 import { Button, IconButton, ProgressBar } from './ui'
@@ -19,20 +20,21 @@ const STAGE: Record<OcrStage, string> = {
 
 async function process(item: QueueItem, onProgress: (f: number, s: OcrStage) => void): Promise<Partial<QueueItem>> {
   // Compression doubles as validation (type, size, pixel count).
-  const image = await compressImage(item.original)
+  const { image, hires } = await compressImageSet(item.original)
   try {
     const { detectLabels } = await import('../lib/ocr/detect')
     const det = await detectLabels(item.original, onProgress)
     const masks = item.wanted?.length
       ? masksFromSnap(snapMasks(item.wanted, det.lines, det.width, det.height), det.labels, newMaskId)
       : masksFromDetected(det.labels, newMaskId)
-    return { image, masks, status: 'ready', progress: 1 }
+    return { image, hires, masks, status: 'ready', progress: 1 }
   } catch (e) {
     console.error('OCR failed', e)
     const masks = item.wanted?.length ? masksFromSnap(snapMasks(item.wanted, [], image.width, image.height), [], newMaskId) : []
     const offline = typeof navigator !== 'undefined' && !navigator.onLine
     return {
       image,
+      hires,
       masks,
       status: 'ready',
       error: offline ? 'אין חיבור, ומנוע הזיהוי עוד לא נשמר במכשיר. אפשר לסמן ידנית או לנסות שוב כשיש חיבור.' : 'הזיהוי האוטומטי נכשל. אפשר לסמן ידנית.',
@@ -105,7 +107,7 @@ export function ImageQueue({ deckId, items, setItems, onExit, onFinish, extraAct
     if (!masks.length) return
     setBusy(true)
     try {
-      const imageId = saveImage(current.image)
+      const imageId = saveImage(current.image, current.hires)
       await applyNotePlan(
         deckId,
         planOcclusionNote([], newId(), {
@@ -118,7 +120,7 @@ export function ImageQueue({ deckId, items, setItems, onExit, onFinish, extraAct
           tags: current.tags,
         }),
       )
-      patch(current.key, { status: 'saved', saved: masks.length })
+      patch(current.key, { status: 'saved', saved: targetsOf(masks).length })
     } finally {
       setBusy(false)
     }

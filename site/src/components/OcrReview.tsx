@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { newId } from '../data/store'
-import { labelKind, mergeMasks } from '../lib/ocr/labels'
-import { applyQuickFilter, reviewCounts, type QuickFilter, type ReviewMask } from '../lib/ocr/review'
+import { labelKind } from '../lib/ocr/labels'
+import { applyQuickFilter, joinMasks, reviewCounts, type QuickFilter, type ReviewMask } from '../lib/ocr/review'
 import { MAX_LABEL, MAX_MASKS, type Mask, type OcclusionMode } from '../lib/types'
 import { useIsDesktop } from '../lib/useMedia'
 import { Icon } from './Icon'
@@ -90,15 +90,9 @@ export function OcrReview(p: Props) {
 
   const onTap = (id: string) => {
     if (mergeFrom && mergeFrom !== id) {
-      const a = masks.find((m) => m.id === mergeFrom)
-      const b = masks.find((m) => m.id === id)
-      if (a && b) {
-        checkpoint()
-        const merged: ReviewMask = { ...mergeMasks(a, b), included: true, needsReview: a.needsReview && b.needsReview, kind: 'other' }
-        merged.kind = labelKind(merged.label)
-        setMasks(masks.filter((m) => m.id !== id).map((m) => (m.id === a.id ? merged : m)))
-        setSelected(a.id)
-      }
+      checkpoint()
+      setMasks(joinMasks(masks, mergeFrom, id, () => 'g' + newId().slice(0, 6)))
+      setSelected(mergeFrom)
       setMergeFrom(null)
       return
     }
@@ -159,6 +153,7 @@ export function OcrReview(p: Props) {
       'occ-rect--hit',
       r.included === false ? 'occ-rect--off' : r.needsReview ? 'occ-rect--check' : '',
       mergeFrom === m.id ? 'occ-rect--merge' : '',
+      m.group ? 'occ-rect--group' : '',
     ].join(' ')
   }
 
@@ -211,7 +206,7 @@ export function OcrReview(p: Props) {
   )
 
   const hint = mergeFrom
-    ? 'הקישו על המלבן שיתמזג עם המסומן.'
+    ? 'הקישו על מלבן נוסף. מלבן צמוד יתאחד עם המסומן למלבן אחד; מלבן רחוק יישאל איתו בכרטיס אחד (קבוצה).'
     : desktop
       ? 'לחיצה על מלבן מסירה או מחזירה אותו · גרירה מזיזה · גרירה על התמונה מוסיפה מלבן · Ctrl+גלגלת לזום'
       : tool === 'draw'

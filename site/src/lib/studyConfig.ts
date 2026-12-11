@@ -85,4 +85,10 @@ export const STUDY = {
 
   /** Topic mixing: at most this many cards in a row from one category (unless no alternative). */
   maxCategoryRun: 4,
+  /**
+   * At most this many planned cards of one note (the boxes of one image, the clozes of one text)
+   * per session; the rest wait for the next session. Seeing many siblings in one sitting gives
+   * answers away (an earlier card shows a later card's label) and turns recall into recognition.
+   */
+  maxSiblingsPerSession: 4,
 } as const

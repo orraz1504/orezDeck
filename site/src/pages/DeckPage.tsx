@@ -17,7 +17,8 @@ import {
   Spinner,
   useToast,
 } from '../components/ui'
-import { deleteCards, deleteDeck, deleteImages, useCards, useDeck } from '../data/store'
+import { applyDeletion, deleteDeck, useCards, useDeck } from '../data/store'
+import { planCardDeletion } from '../lib/notes'
 import { clozePlain } from '../lib/cloze'
 import { examSummary, formatEpoch, n } from '../lib/format'
 import { planSession } from '../lib/scheduler'
@@ -42,7 +43,7 @@ export function DeckPage() {
   const { deckId } = useParams()
   const navigate = useNavigate()
   const { deck, loading } = useDeck(deckId)
-  const { cards } = useCards(deckId)
+  const { cards, notes } = useCards(deckId)
 
   const [mode, setMode] = useState<StudyMode>('continue')
   const [size, setSize] = useState<SessionSize>(50)
@@ -164,11 +165,9 @@ export function DeckPage() {
     if (!confirm(msg)) return
     setDeleting(true)
     try {
-      const ids = new Set(doomed.map((c) => c.id))
-      await deleteCards(deckId, [...ids])
-      // Occlusion siblings share one image: drop it only once no remaining card uses it.
-      const stillUsed = new Set(cards.filter((c) => !ids.has(c.id)).map((c) => c.imageId))
-      deleteImages(doomed.map((c) => c.imageId).filter((id) => !stillUsed.has(id)))
+      // Occlusion siblings share one image (dropped once no remaining card uses it) and one box
+      // list (a box no card asks about any more leaves the image, see planCardDeletion).
+      await applyDeletion(deckId, planCardDeletion(doomed, cards, new Set(notes.map((x) => x.id))))
       setSelected(null)
       showToast(doomed.length === 1 ? 'הכרטיס נמחק' : `נמחקו ${n(doomed.length)} כרטיסים`)
     } finally {

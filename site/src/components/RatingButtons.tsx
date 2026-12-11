@@ -34,16 +34,19 @@ function sub(text: string) {
 }
 
 /**
+ * `suggested` marks the rating the app suggests (after a typed answer or a tap); the choice stays the user's.
  * `repeats` says whether "שוב"/"קשה" bring the card back in this session
  * (not at the end of the session, and "קשה" not at level 3+).
  */
 export function RatingButtons({
   onRate,
   problem,
+  suggested,
   repeats = { again: true, hard: true },
 }: {
   onRate: (r: Rating) => void
   problem?: boolean
+  suggested?: Rating
   repeats?: { again: boolean; hard: boolean }
 }) {
   const subs = problem
@@ -52,9 +55,20 @@ export function RatingButtons({
   return (
     <div className="rating">
       {RATINGS.map(({ r, label }) => (
-        <button key={r} type="button" className={`rating__btn rating__btn--${r}`} onClick={() => onRate(r)}>
+        <button
+          key={r}
+          type="button"
+          className={`rating__btn rating__btn--${r} ${suggested === r ? 'rating__btn--suggested' : ''}`}
+          aria-describedby={suggested === r ? 'rating-suggested' : undefined}
+          onClick={() => onRate(r)}
+        >
           <span className="rating__label">{label}</span>
           <span className="rating__sub">{sub(subs[r])}</span>
+          {suggested === r && (
+            <span id="rating-suggested" className="rating__hint">
+              מוצע
+            </span>
+          )}
         </button>
       ))}
     </div>

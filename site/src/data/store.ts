@@ -3,7 +3,8 @@
  *
  *   users/{uid}/decks/{deckId}
  *   users/{uid}/decks/{deckId}/cards/{cardId}
- *   users/{uid}/images/{imageId}      (stage 5)
+ *   users/{uid}/decks/{deckId}/notes/{noteId}   one occluded image: its boxes and settings
+ *   users/{uid}/images/{imageId}      (+ /chunks/{n}: the zoom copy, split)
  *   users/{uid}/reviews/{id}          (stage 3)
  *
  * Quota notes (Spark: 50k reads / 20k writes per day):
@@ -22,6 +23,7 @@ import {
 import {
   clearIndexedDbPersistence,
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -34,12 +36,14 @@ import {
   type Unsubscribe,
   type WriteBatch,
 } from 'firebase/firestore'
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { auth, db, googleProvider } from '../firebase'
-import type { NotePlan } from '../lib/notes'
+import { joinChunks, MAX_HIRES_CHUNKS, splitChunks, type CompressedImage } from '../lib/image'
+import type { DeletionPlan, NotePlan } from '../lib/notes'
+import { withNote } from '../lib/occlusion'
 import { deckStats } from '../lib/stats'
 import { cacheDelete, cacheGet, cachePut, clearImageCache } from '../lib/imageCache'
-import type { Card, Deck, DeckSummary, ReviewLog, StoredImage } from '../lib/types'
+import type { Card, Deck, DeckSummary, HiresMeta, ImageNote, ReviewLog, StoredImage } from '../lib/types'
 
 export interface AppUser {
   uid: string
@@ -101,6 +105,7 @@ export async function signOut() {
   if (!synced && !confirm('יש שינויים שעוד לא הגיעו לשרת (אין חיבור?). ביציאה הם יימחקו. לצאת בכל זאת?')) return
   resetShared()
   imageMem.clear()
+  hiresMem.clear()
   try {
     await fbSignOut(auth)
   } finally {
@@ -126,6 +131,8 @@ const decksCol = () => collection(db, 'users', uid(), 'decks')
 const deckDoc = (deckId: string) => doc(db, 'users', uid(), 'decks', deckId)
 const cardsCol = (deckId: string) => collection(db, 'users', uid(), 'decks', deckId, 'cards')
 const cardDoc = (deckId: string, cardId: string) => doc(db, 'users', uid(), 'decks', deckId, 'cards', cardId)
+const notesCol = (deckId: string) => collection(db, 'users', uid(), 'decks', deckId, 'notes')
+const noteDoc = (deckId: string, noteId: string) => doc(db, 'users', uid(), 'decks', deckId, 'notes', noteId)
 
 /* ───────────────────────── Shared listeners ───────────────────────── */
 
@@ -255,9 +262,11 @@ export async function updateDeck(deckId: string, patch: Partial<Omit<Deck, 'id'>
 export async function deleteDeck(deckId: string) {
   const cached = entries.get(`cards:${uid()}:${deckId}`)?.snap.data as Card[] | undefined
   const cards = cached?.length ? cached : (await getDocs(cardsCol(deckId))).docs.map((d) => withId<Card>(d.id, d.data()))
+  const notes = await fetchNotes(deckId).catch(() => [] as ImageNote[])
   const ids = cards.map((c) => c.id)
-  deleteImages(cards.map((c) => c.imageId))
+  deleteImages([...cards.map((c) => c.imageId), ...notes.map((n) => n.imageId)])
   settle(runBatches(ids, (b, id) => b.delete(cardDoc(deckId, id))))
+  settle(runBatches(notes, (b, n) => b.delete(noteDoc(deckId, n.id))))
   settle(runBatch((b) => b.delete(deckDoc(deckId))))
 }
 
@@ -278,9 +287,10 @@ function syncDeckStats(deckId: string, cards: Card[]) {
   }
 }
 
-export function useCards(deckId: string | undefined) {
+/** The cards as stored (image cards without their note's fields). */
+function useRawCards(deckId: string | undefined) {
   const { user } = useAuth()
-  const snap = useShared<Card[]>(user && deckId ? `cards:${user.uid}:${deckId}` : null, EMPTY_CARDS, (set, fail) =>
+  return useShared<Card[]>(user && deckId ? `cards:${user.uid}:${deckId}` : null, EMPTY_CARDS, (set, fail) =>
     onSnapshot(
       cardsCol(deckId!),
       { includeMetadataChanges: false },
@@ -293,7 +303,44 @@ export function useCards(deckId: string | undefined) {
       fail,
     ),
   )
-  return { cards: snap.data, loading: snap.loading, error: snap.error }
+}
+
+const EMPTY_NOTES: ImageNote[] = []
+
+/** The deck's image notes (users/{uid}/decks/{deckId}/notes). */
+export function useNotes(deckId: string | undefined) {
+  const { user } = useAuth()
+  const snap = useShared<ImageNote[]>(user && deckId ? `notes:${user.uid}:${deckId}` : null, EMPTY_NOTES, (set, fail) =>
+    onSnapshot(notesCol(deckId!), (qs) => set(qs.docs.map((d) => withId<ImageNote>(d.id, d.data()))), fail),
+  )
+  return { notes: snap.data, loading: snap.loading, error: snap.error }
+}
+
+/** Image cards get their note's boxes and settings (cards without a note doc keep their own). */
+export function mergeNotes(cards: Card[], notes: ImageNote[]): Card[] {
+  if (!notes.length) return cards
+  const byId = new Map(notes.map((n) => [n.id, n]))
+  return cards.map((c) => (c.type === 'image' && c.noteId && byId.has(c.noteId) ? withNote(c, byId.get(c.noteId)) : c))
+}
+
+/**
+ * The deck's cards, with each image card's note merged in (see lib/occlusion), so everything
+ * that shows a card reads card.masks / card.prompt … whether or not the card has a note doc.
+ */
+export function useCards(deckId: string | undefined) {
+  const raw = useRawCards(deckId)
+  const { notes, loading, error } = useNotes(deckId)
+  const cards = useMemo(() => mergeNotes(raw.data, notes), [raw.data, notes])
+  return { cards, notes, loading: raw.loading || loading, error: raw.error ?? error }
+}
+
+/** The stored (unmerged) cards and notes of a deck, as last loaded (for undoing a delete). */
+export function storedDeckData(deckId: string): { cards: Card[]; notes: ImageNote[] } {
+  const u = uid()
+  return {
+    cards: (entries.get(`cards:${u}:${deckId}`)?.snap.data as Card[] | undefined) ?? [],
+    notes: (entries.get(`notes:${u}:${deckId}`)?.snap.data as ImageNote[] | undefined) ?? [],
+  }
 }
 
 export type NewCard = Omit<Card, 'id' | 'createdAt' | 'mastery' | 'lastSeen' | 'lapses' | 'seenInRound' | 'lastRating'> &
@@ -429,10 +476,52 @@ export function newId() {
   return doc(collection(db, '_')).id
 }
 
+/** Fields older image cards carried themselves; with a note doc they live there. */
+const LEGACY_IMAGE_KEYS = ['masks', 'maskIndex', 'occlusionMode', 'revealStyle', 'prompt'] as const
+
+/**
+ * Writes a note plan. An image plan writes its note doc, and removes the copies of the boxes and
+ * settings that older cards carry (that is the whole migration: an image moves to a note doc the
+ * first time it is saved in the editor; nothing is migrated in bulk). For such an older image the
+ * cards are changed only once the server has the note doc, so a note write that fails (e.g.
+ * firestore.rules not updated yet) leaves the image working as it was.
+ */
 export async function applyNotePlan(deckId: string, plan: NotePlan) {
-  if (plan.remove.length) await deleteCards(deckId, plan.remove)
-  if (plan.update.length) await updateCards(deckId, plan.update)
-  if (plan.create.length) await addCards(deckId, plan.create as NewCard[])
+  const unset = plan.note ? Object.fromEntries(LEGACY_IMAGE_KEYS.map((k) => [k, deleteField()])) : {}
+  const cards = async () => {
+    if (plan.remove.length) await deleteCards(deckId, plan.remove)
+    if (plan.update.length) await updateCards(deckId, plan.update.map((u) => ({ id: u.id, patch: { ...u.patch, ...unset } })))
+    if (plan.create.length) await addCards(deckId, plan.create as NewCard[])
+  }
+  if (!plan.note) return cards()
+  const note = plan.note
+  const noteWrite = runBatch((b) => b.set(noteDoc(deckId, note.id), stripId(note)))
+  const stored = new Map(storedDeckData(deckId).cards.map((c) => [c.id, c]))
+  const migrating = [...plan.update.map((u) => u.id), ...plan.remove].some((id) => stored.get(id)?.masks !== undefined)
+  if (!migrating) {
+    settle(noteWrite)
+    return cards()
+  }
+  settle(noteWrite.then(cards))
+}
+
+/**
+ * Carries out a deletion plan (lib/notes planCardDeletion): the cards, the boxes no card asks
+ * about any more, empty note docs, and (unless `keepImages`) images nothing uses.
+ */
+export async function applyDeletion(deckId: string, plan: DeletionPlan, { keepImages = false } = {}) {
+  if (plan.cards.length) await deleteCards(deckId, plan.cards)
+  if (plan.notes.length) settle(runBatches(plan.notes, (b, n) => b.update(noteDoc(deckId, n.id), { masks: n.masks })))
+  if (plan.cardMasks.length) await updateCards(deckId, plan.cardMasks.map((c) => ({ id: c.id, patch: { masks: c.masks, maskId: c.maskId } })))
+  if (plan.deleteNotes.length) settle(runBatches(plan.deleteNotes, (b, id) => b.delete(noteDoc(deckId, id))))
+  if (!keepImages) deleteImages(plan.images)
+}
+
+/** Puts deleted cards (and notes) back exactly as they were stored, with the same ids (undo). */
+export async function restoreDeleted(deckId: string, cards: Card[], notes: ImageNote[]) {
+  settle(runBatches(notes, (b, n) => b.set(noteDoc(deckId, n.id), stripId(n))))
+  // Older cards get the maskIndex firestore.rules asks for when their boxes are written.
+  settle(runBatches(cards, (b, c) => b.set(cardDoc(deckId, c.id), stripId(withMaskIndex(c)))))
 }
 
 /* ───────────────────────── Images ───────────────────────── */
@@ -446,6 +535,8 @@ export interface ImageSnap {
   src: string | null
   width?: number
   height?: number
+  /** The zoom copy exists (load it with useHiresImage). */
+  hires?: HiresMeta
   loading: boolean
   /** No such image (e.g. sample data, or deleted). */
   missing: boolean
@@ -466,13 +557,13 @@ async function loadImage(id: string) {
   imageMem.set(id, LOADING)
   const u = uid()
   const cached = await cacheGet(u, id)
-  if (cached) return setImage(id, { src: cached.data, width: cached.width, height: cached.height, loading: false, missing: false })
+  if (cached) return setImage(id, { src: cached.data, width: cached.width, height: cached.height, hires: cached.hires, loading: false, missing: false })
   try {
     const snap = await getDoc(doc(db, 'users', u, 'images', id))
     if (!snap.exists()) return setImage(id, NONE)
     const img = { ...(snap.data() as Omit<StoredImage, 'id'>), id }
     void cachePut(u, img)
-    setImage(id, { src: img.data, width: img.width, height: img.height, loading: false, missing: false })
+    setImage(id, { src: img.data, width: img.width, height: img.height, hires: img.hires, loading: false, missing: false })
   } catch (e) {
     console.warn('image load', id, e)
     imageMem.delete(id) // retry on next mount (e.g. when back online)
@@ -499,12 +590,28 @@ export function prefetchImages(ids: (string | undefined)[]) {
   for (const id of new Set(ids)) if (id) void loadImage(id)
 }
 
-export function saveImage(img: { data: string; width: number; height: number }): string {
-  const ref = doc(collection(db, 'users', uid(), 'images'))
-  const stored: StoredImage = { id: ref.id, ...img }
-  setImage(ref.id, { src: img.data, width: img.width, height: img.height, loading: false, missing: false })
-  void cachePut(uid(), stored)
-  settle(runBatch((b) => b.set(ref, img)))
+/**
+ * Saves an image (and its zoom copy, split into chunk docs, when there is one). The image doc
+ * and its chunks go in one batch, so the doc never points at chunks that weren't written.
+ */
+export function saveImage(img: CompressedImage, hires?: CompressedImage | null): string {
+  const u = uid()
+  const ref = doc(collection(db, 'users', u, 'images'))
+  const parts = hires ? splitChunks(hires.data) : null
+  const meta: HiresMeta | undefined = hires && parts ? { width: hires.width, height: hires.height, chunks: parts.length } : undefined
+  const data = { data: img.data, width: img.width, height: img.height, ...(meta ? { hires: meta } : {}) }
+  setImage(ref.id, { src: img.data, width: img.width, height: img.height, hires: meta, loading: false, missing: false })
+  void cachePut(u, { id: ref.id, ...data })
+  if (hires && parts) {
+    hiresMem.set(ref.id, { src: hires.data, width: hires.width, height: hires.height, loading: false, missing: false })
+    void cachePut(u, { id: hiresKey(ref.id), data: hires.data, width: hires.width, height: hires.height })
+  }
+  settle(
+    runBatch((b) => {
+      b.set(ref, data)
+      parts?.forEach((p, i) => b.set(doc(db, 'users', u, 'images', ref.id, 'chunks', String(i)), { data: p }))
+    }),
+  )
   return ref.id
 }
 
@@ -514,9 +621,73 @@ export function deleteImages(ids: (string | undefined)[]) {
   const u = uid()
   unique.forEach((id) => {
     imageMem.delete(id)
+    hiresMem.delete(id)
     void cacheDelete(u, id)
+    void cacheDelete(u, hiresKey(id))
   })
-  settle(runBatches(unique, (b, id) => b.delete(doc(db, 'users', u, 'images', id))))
+  // Chunk docs aren't deleted with their parent. Deleting ids that don't exist is harmless,
+  // so every possible chunk id goes (the image may not be loaded to know how many it has).
+  const docs = unique.flatMap((id) => [
+    doc(db, 'users', u, 'images', id),
+    ...Array.from({ length: MAX_HIRES_CHUNKS }, (_, i) => doc(db, 'users', u, 'images', id, 'chunks', String(i))),
+  ])
+  settle(runBatches(docs, (b, d) => b.delete(d)))
+}
+
+/* ── Zoom copies: loaded only when a zoom view opens, cached under "<id>@hd" ── */
+
+const hiresKey = (id: string) => `${id}@hd`
+const hiresMem = new Map<string, ImageSnap>()
+const hiresListeners = new Map<string, Set<() => void>>()
+
+function setHires(id: string, snap: ImageSnap) {
+  hiresMem.set(id, snap)
+  hiresListeners.get(id)?.forEach((l) => l())
+}
+
+async function loadHires(id: string, meta: HiresMeta) {
+  if (hiresMem.has(id)) return
+  hiresMem.set(id, LOADING)
+  const u = uid()
+  const cached = await cacheGet(u, hiresKey(id))
+  if (cached) return setHires(id, { src: cached.data, width: cached.width, height: cached.height, loading: false, missing: false })
+  try {
+    const parts = await Promise.all(
+      Array.from({ length: meta.chunks }, (_, i) =>
+        getDoc(doc(db, 'users', u, 'images', id, 'chunks', String(i))).then((s) => (s.exists() ? (s.data().data as string) : undefined)),
+      ),
+    )
+    const data = joinChunks(parts, meta.chunks)
+    if (!data) return setHires(id, NONE)
+    void cachePut(u, { id: hiresKey(id), data, width: meta.width, height: meta.height })
+    setHires(id, { src: data, width: meta.width, height: meta.height, loading: false, missing: false })
+  } catch (e) {
+    console.warn('hires load', id, e)
+    hiresMem.delete(id) // retry next time (e.g. back online)
+    hiresListeners.get(id)?.forEach((l) => l())
+  }
+}
+
+/**
+ * The zoom copy of an image, when it has one and `enabled` (load it only when zooming).
+ * Falls back to the study copy until it arrives, and for good when there is none or it fails.
+ */
+export function useHiresImage(imageId: string | undefined, enabled: boolean): ImageSnap {
+  const base = useImage(imageId)
+  const meta = base.hires
+  const want = !!(enabled && imageId && meta)
+  const hi = useSyncExternalStore(
+    (l) => {
+      if (!want) return () => {}
+      let set = hiresListeners.get(imageId!)
+      if (!set) hiresListeners.set(imageId!, (set = new Set()))
+      set.add(l)
+      void loadHires(imageId!, meta!)
+      return () => set!.delete(l)
+    },
+    () => (want ? (hiresMem.get(imageId!) ?? LOADING) : NONE),
+  )
+  return want && hi.src ? hi : base
 }
 
 /* ───────────────────────── Backup helpers ───────────────────────── */
@@ -529,6 +700,10 @@ export async function fetchCards(deckId: string): Promise<Card[]> {
   return (await getDocs(cardsCol(deckId))).docs.map((d) => withId<Card>(d.id, d.data()))
 }
 
+export async function fetchNotes(deckId: string): Promise<ImageNote[]> {
+  return (await getDocs(notesCol(deckId))).docs.map((d) => withId<ImageNote>(d.id, d.data()))
+}
+
 /** Image data for a backup: local cache first, then Firestore. */
 export async function fetchImage(id: string): Promise<StoredImage | null> {
   const u = uid()
@@ -537,6 +712,23 @@ export async function fetchImage(id: string): Promise<StoredImage | null> {
   try {
     const snap = await getDoc(doc(db, 'users', u, 'images', id))
     return snap.exists() ? { ...(snap.data() as Omit<StoredImage, 'id'>), id } : null
+  } catch {
+    return null
+  }
+}
+
+/** The zoom copy's data URL for a backup, or null. */
+export async function fetchHires(id: string, meta: HiresMeta): Promise<string | null> {
+  const u = uid()
+  const cached = await cacheGet(u, hiresKey(id))
+  if (cached) return cached.data
+  try {
+    const parts = await Promise.all(
+      Array.from({ length: meta.chunks }, (_, i) =>
+        getDoc(doc(db, 'users', u, 'images', id, 'chunks', String(i))).then((s) => (s.exists() ? (s.data().data as string) : undefined)),
+      ),
+    )
+    return joinChunks(parts, meta.chunks)
   } catch {
     return null
   }

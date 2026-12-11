@@ -2,6 +2,7 @@ import type { MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { isLeech, type Card } from '../lib/types'
 import { plainBidi } from '../lib/bidi'
+import { targetLabel, targetMasks, targetNumber } from '../lib/occlusion'
 import { RichText } from './RichText'
 import { LeechBadge, MasteryMeter, TypeBadge } from './ui'
 
@@ -16,11 +17,13 @@ export function CardTitle({ card }: { card: Card }) {
     case 'cloze':
       return <RichText inline text={card.text} cloze={{ active: card.clozeIndex, revealed: false }} />
     case 'image': {
-      const i = card.masks?.findIndex((x) => x.id === card.maskId) ?? -1
-      const m = i >= 0 ? card.masks![i] : undefined
+      const label = targetLabel(targetMasks(card.masks, card.maskId))
+      const what = <bdi>{label || `מלבן ${targetNumber(card.masks, card.maskId)}`}</bdi>
+      if (card.direction === 'locate') return <span dir="rtl">איפה {what}?</span>
+      const prompt = plainBidi(card.prompt || 'הסתרת תמונה')
       return (
-        <span dir={plainBidi(card.prompt || 'הסתרת תמונה').dir ?? 'auto'}>
-          {plainBidi(card.prompt || 'הסתרת תמונה').text} — <bdi>{m?.label || `מלבן ${i + 1}`}</bdi>
+        <span dir={prompt.dir ?? 'auto'}>
+          {prompt.text} — {what}
         </span>
       )
     }

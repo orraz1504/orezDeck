@@ -3,10 +3,12 @@
  * A backup is untrusted input on restore: only known fields with the right
  * types and sizes survive (same limits as firestore.rules).
  */
-import { MAX_LABEL, MAX_MASKS, type Card, type Deck, type Mask, type ProblemVariant, type StoredImage } from './types'
+import { CHUNK_CHARS, MAX_HIRES_CHUNKS } from './image'
+import { MAX_EXTRA, MAX_GROUP, MAX_HINT, MAX_LABEL, MAX_MASK_NOTE, MAX_MASKS, type Card, type Deck, type ImageNote, type Mask, type ProblemVariant } from './types'
 
 export const BACKUP_APP = 'kartisiyot'
-export const BACKUP_VERSION = 1
+/** 2: image notes per deck, zoom copies of images. Version 1 files still restore. */
+export const BACKUP_VERSION = 2
 export const MAX_BACKUP_BYTES = 200 * 1024 * 1024
 const MAX_DECKS = 500
 const MAX_CARDS_PER_DECK = 20_000
@@ -14,6 +16,16 @@ const MAX_STR = 20_000
 
 export interface BackupDeck extends Omit<Deck, 'stats'> {
   cards: Card[]
+  /** Image notes (version 2). */
+  notes?: ImageNote[]
+}
+
+/** An image in a backup; `hires` is the zoom copy's whole data URL (version 2). */
+export interface BackupImage {
+  data: string
+  width: number
+  height: number
+  hires?: { data: string; width: number; height: number }
 }
 
 export interface Backup {
@@ -22,7 +34,7 @@ export interface Backup {
   exportedAt: number
   decks: BackupDeck[]
   /** imageId → image */
-  images: Record<string, Omit<StoredImage, 'id'>>
+  images: Record<string, BackupImage>
 }
 
 export function backupFileName(now = new Date()): string {
@@ -48,7 +60,21 @@ function cleanMasks(v: unknown): Mask[] | undefined {
     const [x, y, w, h] = [n('x'), n('y'), n('w'), n('h')]
     if (!id || x === undefined || y === undefined || w === undefined || h === undefined) return undefined
     const source = oneOf(m.source, ['ocr', 'claude', 'manual'] as const)
-    out.push({ id, x, y, w, h, label: typeof m.label === 'string' ? m.label.slice(0, MAX_LABEL) : '', ...(source ? { source } : {}) })
+    const hint = str(m.hint, MAX_HINT)
+    const note = str(m.note, MAX_MASK_NOTE)
+    const group = str(m.group, MAX_GROUP)
+    out.push({
+      id,
+      x,
+      y,
+      w,
+      h,
+      label: typeof m.label === 'string' ? m.label.slice(0, MAX_LABEL) : '',
+      ...(source ? { source } : {}),
+      ...(hint ? { hint } : {}),
+      ...(note ? { note } : {}),
+      ...(group ? { group } : {}),
+    })
   }
   return out
 }
@@ -105,6 +131,7 @@ export function cleanCard(raw: unknown): Omit<Card, 'id'> | null {
   opt('lastVariant', int(raw.lastVariant, 0, 99))
   opt('occlusionMode', oneOf(raw.occlusionMode, ['hideOne', 'hideAll'] as const))
   opt('revealStyle', oneOf(raw.revealStyle, ['label', 'image'] as const))
+  opt('direction', oneOf(raw.direction, ['name', 'locate'] as const))
   if (raw.masks !== undefined) {
     const masks = cleanMasks(raw.masks)
     if (!masks) return null
@@ -123,17 +150,61 @@ export function cleanCard(raw: unknown): Omit<Card, 'id'> | null {
   return card
 }
 
-export function cleanImage(raw: unknown): Omit<StoredImage, 'id'> | null {
+/** A clean image note (id kept: notes live under their deck, so restoring into a new deck can't collide). */
+export function cleanNote(raw: unknown): ImageNote | null {
   if (!isObj(raw)) return null
-  const data = typeof raw.data === 'string' && raw.data.length < 950_000 && /^data:image\/(webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(raw.data) ? raw.data : undefined
+  const id = str(raw.id, 100)
+  const imageId = str(raw.imageId, 100)
+  const masks = cleanMasks(raw.masks)
+  const createdAt = time(raw.createdAt)
+  if (!id || !imageId || !masks?.length || createdAt === undefined) return null
+  if (!Array.isArray(raw.tags) || raw.tags.length > 20 || raw.tags.some((t) => typeof t !== 'string' || t.length > 60)) return null
+  const extra = str(raw.extra, MAX_EXTRA)
+  return {
+    id,
+    type: 'image',
+    imageId,
+    masks,
+    occlusionMode: oneOf(raw.occlusionMode, ['hideOne', 'hideAll'] as const) ?? 'hideAll',
+    revealStyle: oneOf(raw.revealStyle, ['label', 'image'] as const) ?? 'label',
+    prompt: str(raw.prompt, 500) ?? '',
+    tags: raw.tags as string[],
+    createdAt,
+    ...(extra ? { extra } : {}),
+    ...(raw.locate === true ? { locate: true } : {}),
+    ...(raw.typeAnswer === true ? { typeAnswer: true } : {}),
+  }
+}
+
+const DATA_URL = /^data:image\/(webp|jpeg);base64,[A-Za-z0-9+/=]+$/
+
+export function cleanImage(raw: unknown): BackupImage | null {
+  if (!isObj(raw)) return null
+  const data = typeof raw.data === 'string' && raw.data.length < 950_000 && DATA_URL.test(raw.data) ? raw.data : undefined
   const width = int(raw.width, 1, 4000)
   const height = int(raw.height, 1, 20_000)
-  return data && width && height ? { data, width, height } : null
+  if (!data || !width || !height) return null
+  // The zoom copy is optional: a bad one is dropped, not the image.
+  const h = raw.hires
+  const hires =
+    isObj(h) && typeof h.data === 'string' && h.data.length <= CHUNK_CHARS * MAX_HIRES_CHUNKS && DATA_URL.test(h.data) && int(h.width, 1, 4000) && int(h.height, 1, 20_000)
+      ? { data: h.data, width: h.width as number, height: h.height as number }
+      : undefined
+  return { data, width, height, ...(hires ? { hires } : {}) }
 }
 
 export interface ParsedBackup {
-  decks: { name: string; examDate: string | null; examTime: string | null; examLabel: string | null; roundNumber: number; lastRoundEndedAt: number | null; cards: Omit<Card, 'id'>[] }[]
-  images: Record<string, Omit<StoredImage, 'id'>>
+  decks: {
+    name: string
+    examDate: string | null
+    examTime: string | null
+    examLabel: string | null
+    roundNumber: number
+    lastRoundEndedAt: number | null
+    cards: Omit<Card, 'id'>[]
+    notes: ImageNote[]
+  }[]
+  images: Record<string, BackupImage>
   skippedCards: number
   skippedImages: number
 }
@@ -164,6 +235,7 @@ export function parseBackup(text: string): ParsedBackup {
       if (clean) cards.push(clean)
       else skippedCards++
     }
+    const notes = Array.isArray(d.notes) ? d.notes.slice(0, MAX_CARDS_PER_DECK).map(cleanNote).filter((n): n is ImageNote => !!n) : []
     const examDate = typeof d.examDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.examDate) ? d.examDate : null
     const examTime = typeof d.examTime === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(d.examTime) ? d.examTime : null
     decks.push({
@@ -174,6 +246,7 @@ export function parseBackup(text: string): ParsedBackup {
       roundNumber: int(d.roundNumber, 1, 100_000) ?? 1,
       lastRoundEndedAt: time(d.lastRoundEndedAt) ?? null,
       cards,
+      notes,
     })
   }
 

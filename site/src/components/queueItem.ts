@@ -21,6 +21,8 @@ export interface QueueItem {
   progress: number
   stage?: OcrStage
   image?: CompressedImage
+  /** Sharper copy for zooming (large sources only). */
+  hires?: CompressedImage | null
   masks: ReviewMask[]
   /** Detection failed (the image can still be reviewed by hand). */
   error?: string
@@ -29,5 +31,5 @@ export interface QueueItem {
 }
 
 export function queueItem(name: string, original: Blob, extra: Partial<QueueItem> = {}): QueueItem {
-  return { key: newId(), name, original, mode: 'hideOne', tags: [], status: 'queued', progress: 0, masks: [], ...extra }
+  return { key: newId(), name, original, mode: 'hideAll', tags: [], status: 'queued', progress: 0, masks: [], ...extra }
 }

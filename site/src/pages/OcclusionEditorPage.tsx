@@ -3,13 +3,14 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Icon } from '../components/Icon'
 import { OcclusionCanvas, type CanvasTool } from '../components/OcclusionCanvas'
 import { OcrReview, type ReviewDraft } from '../components/OcrReview'
-import { Button, Field, IconButton, Spinner, Kbd, ModeCard, ProgressBar, Segmented, TagInput } from '../components/ui'
-import { applyNotePlan, deleteCards, deleteImages, newId, saveImage, useCards, useDeck, useDecks, useImage } from '../data/store'
-import { ALLOWED_IMAGE_TYPES, compressImage, dataUrlBytes, dataUrlToBlob, type CompressedImage } from '../lib/image'
+import { Button, Checkbox, Field, IconButton, Spinner, Kbd, ModeCard, ProgressBar, Segmented, TagInput } from '../components/ui'
+import { applyDeletion, applyNotePlan, deleteImages, newId, saveImage, useCards, useDeck, useDecks, useImage } from '../data/store'
+import { ALLOWED_IMAGE_TYPES, compressImageSet, dataUrlBytes, dataUrlToBlob, type CompressedImage } from '../lib/image'
 import { overlapRatio } from '../lib/ocr/labels'
 import { finalMasks, masksFromDetected } from '../lib/ocr/review'
-import { planOcclusionNote, resetLeechOnEdit } from '../lib/notes'
-import { MAX_LABEL, MAX_MASKS, type Mask, type OcclusionMode, type RevealStyle } from '../lib/types'
+import { planCardDeletion, planOcclusionNote } from '../lib/notes'
+import { DEFAULT_PROMPT, targetsOf } from '../lib/occlusion'
+import { MAX_EXTRA, MAX_HINT, MAX_LABEL, MAX_MASK_NOTE, MAX_MASKS, type Mask, type OcclusionMode, type RevealStyle } from '../lib/types'
 import { useIsDesktop, useMedia } from '../lib/useMedia'
 import { goBack, returnPath } from '../lib/nav'
 
@@ -18,6 +19,13 @@ import { goBack, returnPath } from '../lib/nav'
  * (WebP, ≤1400 px, ~300 KB) and saved to users/{uid}/images when the cards are
  * saved. Masks are stored on each card in relative (0–1) coordinates.
  */
+/** A group left with one box is no group. */
+function soloGroups(masks: Mask[]): Mask[] {
+  const count = new Map<string, number>()
+  for (const m of masks) if (m.group) count.set(m.group, (count.get(m.group) ?? 0) + 1)
+  return masks.map((m) => (m.group && count.get(m.group)! < 2 ? { ...m, group: undefined } : m))
+}
+
 /** Waits for the deck and its cards so the form can initialise from the stored card. */
 export function OcclusionEditorPage() {
   const { deckId, noteId } = useParams()
@@ -34,7 +42,7 @@ function OcclusionEditor() {
   const desktop = useIsDesktop()
   const touch = useMedia('(pointer: coarse)')
   const { deck } = useDeck(deckId)
-  const { cards } = useCards(deckId)
+  const { cards, notes } = useCards(deckId)
 
   const isNew = !routeNoteId || routeNoteId === 'new'
   const siblings = useMemo(
@@ -42,10 +50,14 @@ function OcclusionEditor() {
     [cards, isNew, routeNoteId],
   )
   const first = siblings[0]
+  /** The note doc, when the image has one (older images keep everything on their cards). */
+  const noteDoc = first?.noteId ? notes.find((n) => n.id === first.noteId) : undefined
 
   const [imageId] = useState<string | null>(first?.imageId ?? null)
   /** Newly picked image, compressed, not saved yet. */
   const [pending, setPending] = useState<CompressedImage | null>(null)
+  /** Its sharper copy for zooming (large sources only). */
+  const [pendingHires, setPendingHires] = useState<CompressedImage | null>(null)
   /** The picked file before compression: OCR reads it at full quality. */
   const [pendingOriginal, setPendingOriginal] = useState<Blob | null>(null)
   /** "Auto-detect labels": running, or reviewing the result over the editor. */
@@ -56,9 +68,15 @@ function OcclusionEditor() {
   const [imageError, setImageError] = useState<string | null>(null)
   const [masks, setMasks] = useState<Mask[]>(first?.masks ?? [])
   const [selected, setSelected] = useState<string | null>(null)
-  const [mode, setMode] = useState<OcclusionMode>(first?.occlusionMode ?? 'hideOne')
+  // New images default to "hide all": the other labels would give the answer away.
+  const [mode, setMode] = useState<OcclusionMode>(first?.occlusionMode ?? 'hideAll')
   const [revealStyle, setRevealStyle] = useState<RevealStyle>(first?.revealStyle ?? 'label')
-  const [prompt, setPrompt] = useState(first?.prompt ?? 'מה המבנה המסומן?')
+  const [prompt, setPrompt] = useState(first?.prompt ?? DEFAULT_PROMPT)
+  const [extra, setExtra] = useState(first?.extra ?? '')
+  const [locate, setLocate] = useState(!!first?.locate)
+  const [typeAnswer, setTypeAnswer] = useState(!!first?.typeAnswer)
+  /** "קיבוץ": the box whose group the next tapped box joins. */
+  const [groupFrom, setGroupFrom] = useState<string | null>(null)
   const [tags, setTags] = useState<string[]>(first?.tags ?? [])
   const [busy, setBusy] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -83,8 +101,39 @@ function OcclusionEditor() {
   const removeMask = (id: string | null) => {
     if (!id) return
     checkpoint()
-    setMasks((m) => m.filter((x) => x.id !== id))
+    setMasks((m) => soloGroups(m.filter((x) => x.id !== id)))
     setSelected(null)
+  }
+
+  /* ── Groups: boxes asked together, as one card ── */
+  const joinGroup = (fromId: string, toId: string) => {
+    if (fromId === toId) return
+    checkpoint()
+    setMasks((ms) => {
+      const from = ms.find((m) => m.id === fromId)
+      if (!from) return ms
+      const group = from.group ?? 'g' + newId().slice(0, 6)
+      return soloGroups(ms.map((m) => (m.id === fromId || m.id === toId ? { ...m, group } : m)))
+    })
+    setGroupFrom(null)
+    setSelected(toId)
+  }
+  const leaveGroup = (id: string) => {
+    checkpoint()
+    setMasks((ms) => soloGroups(ms.map((m) => (m.id === id ? { ...m, group: undefined } : m))))
+  }
+  /** A tap on a box while picking a group partner joins it; otherwise it just selects. */
+  const select = (id: string | null) => {
+    if (groupFrom && id && id !== groupFrom) joinGroup(groupFrom, id)
+    else setSelected(id)
+  }
+  /** Per-box details (hint, note): one undo step per field visit, like labels. */
+  const setDetail = (id: string, patch: Partial<Pick<Mask, 'hint' | 'note'>>) => {
+    if (labelUndoFor.current !== id + ':detail') {
+      checkpoint()
+      labelUndoFor.current = id + ':detail'
+    }
+    setMasks((ms) => ms.map((x) => (x.id === id ? { ...x, ...patch } : x)))
   }
   /** Typing a label is one undo step per field visit (snapshot at the first keystroke). */
   const labelUndoFor = useRef<string | null>(null)
@@ -107,7 +156,9 @@ function OcclusionEditor() {
     setCompressing(true)
     setImageError(null)
     try {
-      setPending(await compressImage(file))
+      const set = await compressImageSet(file)
+      setPending(set.image)
+      setPendingHires(set.hires)
       setPendingOriginal(file)
     } catch (e) {
       setImageError(e instanceof Error ? e.message : 'לא הצלחתי לקרוא את התמונה')
@@ -155,7 +206,8 @@ function OcclusionEditor() {
     const onKey = (e: KeyboardEvent) => {
       if (ocr) return // the review overlay handles its own keys
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selected) removeMask(selected)
+      if (e.key === 'Escape') setGroupFrom(null)
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) removeMask(selected)
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         undo()
@@ -245,31 +297,52 @@ function OcclusionEditor() {
     ) : null
 
   const selectedMask = masks.find((m) => m.id === selected)
-  const labeled = masks.filter((m) => m.label.trim())
-  const unlabeled = masks.length - labeled.length
+  const targets = targetsOf(masks)
+  const targetNo = new Map(targets.flatMap((t, i) => t.masks.map((m) => [m.id, i + 1] as const)))
+  const unlabeled = targets.filter((t) => !t.label).length
   // Labels are required only when the answer side shows the typed text.
   const needsLabels = revealStyle === 'label'
   const tooMany = masks.length > MAX_MASKS
   const valid = hasImage && masks.length > 0 && !tooMany && (!needsLabels || unlabeled === 0)
+  const cardCount = targets.length + (locate ? targets.filter((t) => t.label).length : 0)
 
   const save = async () => {
     if (!valid) return
     setBusy(true)
     const noteId = first?.noteId ?? first?.id ?? newId()
-    // Upload the new image (if any); drop the one it replaces.
-    const finalImageId = pending ? saveImage(pending) : imageId!
-    if (pending && imageId) deleteImages([imageId])
+    // Upload the new image (if any); drop the one it replaces (once no other card of the deck uses it).
+    const finalImageId = pending ? saveImage(pending, pendingHires) : imageId!
+    const clean = (v: string | undefined, max: number) => v?.trim().slice(0, max) || undefined
     await applyNotePlan(
       deckId,
-      resetLeechOnEdit(planOcclusionNote(siblings, noteId, {
-        imageId: finalImageId,
-        masks: masks.map((m) => ({ ...m, label: m.label.trim().slice(0, MAX_LABEL), source: m.source ?? 'manual' })),
-        occlusionMode: mode,
-        revealStyle,
-        prompt: prompt.trim(),
-        tags,
-      }), siblings),
+      planOcclusionNote(
+        siblings,
+        noteId,
+        {
+          imageId: finalImageId,
+          masks: soloGroups(masks).map((m) => {
+            const out: Mask = { id: m.id, x: m.x, y: m.y, w: m.w, h: m.h, label: m.label.trim().slice(0, MAX_LABEL), source: m.source ?? 'manual' }
+            const hint = clean(m.hint, MAX_HINT)
+            const note = clean(m.note, MAX_MASK_NOTE)
+            if (hint) out.hint = hint
+            if (note) out.note = note
+            if (m.group) out.group = m.group
+            return out
+          }),
+          occlusionMode: mode,
+          revealStyle,
+          prompt: prompt.trim(),
+          extra: extra.trim().slice(0, MAX_EXTRA),
+          locate,
+          typeAnswer,
+          tags,
+        },
+        noteDoc?.createdAt ?? first?.createdAt ?? Date.now(),
+      ),
     )
+    if (pending && imageId && !cards.some((c) => c.imageId === imageId && c.noteId !== noteId)) {
+      deleteImages([imageId])
+    }
     navigate(returnPath(params) ?? `/deck/${deckId}`, { replace: !!returnPath(params) })
   }
 
@@ -277,12 +350,11 @@ function OcclusionEditor() {
 
   const remove = async () => {
     if (!confirm(`למחוק את התמונה ואת כל ${siblings.length} הכרטיסים שלה?`)) return
-    await deleteCards(deckId, siblings.map((c) => c.id))
-    deleteImages(siblings.map((c) => c.imageId))
+    await applyDeletion(deckId, planCardDeletion(siblings, cards, new Set(notes.map((n) => n.id))))
     navigate(`/deck/${deckId}`, { replace: true })
   }
 
-  const createLabel = masks.length ? `${isNew ? 'צור' : 'שמור'} ${masks.length} כרטיסים` : 'צייר מלבנים'
+  const createLabel = masks.length ? `${isNew ? 'צור' : 'שמור'} ${cardCount} כרטיסים` : 'צייר מלבנים'
 
   const fileInput = (
     <input ref={fileRef} type="file" accept={ALLOWED_IMAGE_TYPES.join(',')} hidden onChange={(e) => loadFile(e.target.files?.[0])} />
@@ -295,8 +367,10 @@ function OcclusionEditor() {
       height={dims?.h}
       masks={masks}
       selectedId={selected}
-      onSelect={setSelected}
+      onSelect={select}
       onChange={setMasks}
+      numberOf={(m) => targetNo.get(m.id) ?? 0}
+      rectClass={(m) => [m.group ? 'occ-rect--group' : '', m.id === groupFrom ? 'occ-rect--pick' : ''].join(' ')}
       tool={desktop ? 'draw' : tool}
       onGestureStart={checkpoint}
       maxMasks={MAX_MASKS}
@@ -352,9 +426,9 @@ function OcclusionEditor() {
           key={m.id}
           className="list__row"
           style={{ padding: '7px 10px', gap: 10, background: m.id === selected ? 'var(--accent-soft)' : undefined }}
-          onClick={() => setSelected(m.id)}
+          onClick={() => select(m.id)}
         >
-          <span className="occ-num">{i + 1}</span>
+          <span className="occ-num">{targetNo.get(m.id) ?? i + 1}</span>
           <input
             className="input"
             data-mask={m.id}
@@ -364,11 +438,12 @@ function OcclusionEditor() {
             style={{ minHeight: 44, border: 'none', background: 'transparent', padding: '0 4px', fontSize: 16 }}
             value={m.label}
             maxLength={MAX_LABEL}
-            placeholder={needsLabels ? 'מה מוסתר כאן?' : 'תווית (לא חובה)'}
+            placeholder={needsLabels ? (m.group ? 'תווית (אחת לקבוצה מספיקה)' : 'מה מוסתר כאן?') : 'תווית (לא חובה)'}
             onFocus={() => setSelected(m.id)}
             onBlur={endLabel}
             onChange={(e) => setLabel(m.id, e.target.value)}
           />
+          {m.group && <span className="occ-group-tag">קבוצה</span>}
           <IconButton icon="close" label="מחיקת מלבן" onClick={() => removeMask(m.id)} />
         </div>
       ))}
@@ -401,10 +476,72 @@ function OcclusionEditor() {
     </div>
   )
 
+  /** The selected box: hint, note, group. */
+  const details = selectedMask && (
+    <div className="stack occ-details">
+      <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>
+          מלבן <span className="num">{targetNo.get(selectedMask.id)}</span>
+          {selectedMask.group && <span className="faint"> · בקבוצה עם {masks.filter((m) => m.group === selectedMask.group).length - 1} נוספים</span>}
+        </span>
+        <div className="row" style={{ gap: 6 }}>
+          {selectedMask.group && (
+            <Button size="sm" variant="ghost" onClick={() => leaveGroup(selectedMask.id)}>
+              הוצאה מהקבוצה
+            </Button>
+          )}
+          <Button size="sm" variant={groupFrom ? 'primary' : 'secondary'} onClick={() => setGroupFrom(groupFrom ? null : selectedMask.id)} disabled={masks.length < 2}>
+            {groupFrom ? 'ביטול קיבוץ' : 'קיבוץ עם מלבן אחר'}
+          </Button>
+        </div>
+      </div>
+      {groupFrom && <div className="faint" style={{ fontSize: 13 }}>הקישו על מלבן נוסף בתמונה כדי לשאול על שניהם בכרטיס אחד (למשל אותו מבנה בשני צדדים).</div>}
+      <Field label="רמז במלבן (לא חובה)">
+        <input
+          className="input"
+          dir="auto"
+          enterKeyHint="done"
+          autoComplete="off"
+          maxLength={MAX_HINT}
+          placeholder="למשל: שריר, עצב, עורק"
+          value={selectedMask.hint ?? ''}
+          onBlur={endLabel}
+          onChange={(e) => setDetail(selectedMask.id, { hint: e.target.value })}
+        />
+      </Field>
+      <Field label="הערה בצד התשובה (לא חובה)">
+        <textarea
+          className="input"
+          dir="auto"
+          rows={2}
+          maxLength={MAX_MASK_NOTE}
+          placeholder="תפקיד, עצבוב, דרך לזכור…"
+          value={selectedMask.note ?? ''}
+          onBlur={endLabel}
+          onChange={(e) => setDetail(selectedMask.id, { note: e.target.value })}
+        />
+      </Field>
+    </div>
+  )
+
+  const options = (
+    <div className="stack" style={{ gap: 6 }}>
+      <Checkbox checked={locate} onChange={setLocate}>
+        גם כרטיסי "איפה…?": מקישים על המקום בתמונה
+      </Checkbox>
+      <Checkbox checked={typeAnswer} onChange={setTypeAnswer}>
+        הקלדת התשובה לפני החשיפה
+      </Checkbox>
+    </div>
+  )
+
   const meta = (
     <>
       <Field label="שאלה מעל התמונה">
         <input className="input" dir="auto" enterKeyHint="done" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+      </Field>
+      <Field label="הסבר לכל התמונה, בצד התשובה (לא חובה)">
+        <textarea className="input" dir="auto" rows={3} maxLength={MAX_EXTRA} value={extra} onChange={(e) => setExtra(e.target.value)} />
       </Field>
       <Field label="תגיות">
         <TagInput tags={tags} onChange={setTags} />
@@ -486,6 +623,7 @@ function OcclusionEditor() {
               />
             </div>
           )}
+          {details}
           {hasImage && (
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               {detectButton()}
@@ -497,6 +635,7 @@ function OcclusionEditor() {
           )}
           {!hasImage && !compressing && pasteButton}
           {rectList}
+          {options}
           {meta}
           {!isNew && siblings.length > 0 && (
             <Button variant="ghost" icon="trash" onClick={remove} style={{ color: 'var(--again)', alignSelf: 'flex-start' }}>
@@ -565,10 +704,11 @@ function OcclusionEditor() {
           >
             {modePicker}
             {revealPicker}
+            {options}
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
               <span style={{ fontSize: 14, fontWeight: 600 }}>מלבנים</span>
               <span className="faint" style={{ fontSize: 13 }}>
-                {masks.length} · כרטיס לכל מלבן
+                {masks.length} · כרטיס לכל מלבן או קבוצה
               </span>
             </div>
             {rectList || (
@@ -576,6 +716,7 @@ function OcclusionEditor() {
                 עדיין אין מלבנים.
               </div>
             )}
+            {details}
             {meta}
             {!isNew && siblings.length > 0 && (
               <Button variant="ghost" icon="trash" onClick={remove} style={{ color: 'var(--again)', alignSelf: 'flex-start' }}>

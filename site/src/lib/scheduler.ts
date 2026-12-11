@@ -31,8 +31,9 @@
  *   then reviews and fresh mixed by the new-card share (exam-aware, adapted to
  *   the last 10 answers). In the last week before an exam (coverage/refresh),
  *   never-seen cards come first: the share then applies to priority cards too.
- *   Siblings (clozes of one text, masks of one image) are kept apart, at most
- *   4 in a row come from one category, and at most 20% are leeches.
+ *   Siblings (clozes of one text, masks of one image) are kept apart and at most
+ *   4 of one note are planned per session (the rest wait for the next one), at
+ *   most 4 in a row come from one category, and at most 20% are leeches.
  *
  * IN-SESSION
  *   The session is exactly `quota` planned cards; repeats don't count.
@@ -168,7 +169,8 @@ export function planSession(
     const rest = cards.filter((c) => !inPool.has(c.id))
     extra = [...weakestFirst(rest.filter((c) => !recent(c)), now, exam.phase, rand), ...weakestFirst(rest.filter(recent), now, exam.phase, rand)]
   }
-  const quota = size === 'all' ? pool.length : Math.min(size, pool.length + extra.length)
+  // Siblings beyond the per-note cap can't be picked, so they don't count toward the session.
+  const quota = size === 'all' ? cappedCount(pool) : Math.min(size, cappedCount([...pool, ...extra]))
 
   const plan: SessionPlan = {
     ids: [],
@@ -187,6 +189,24 @@ export function planSession(
   const byId = new Map([...pool, ...extra].map((c) => [c.id, c]))
   plan.ids = previewPlanned(startSession(plan), (id) => byId.get(id))
   return plan
+}
+
+/** How many of these cards a session can pick: at most maxSiblingsPerSession per note. */
+function cappedCount(cards: Pick<SchedCard, 'noteId'>[], used: Record<string, number> = {}): number {
+  const per = new Map<string, number>(Object.entries(used))
+  let n = 0
+  for (const c of cards) {
+    if (!c.noteId) {
+      n++
+      continue
+    }
+    const k = per.get(c.noteId) ?? 0
+    if (k < STUDY.maxSiblingsPerSession) {
+      per.set(c.noteId, k + 1)
+      n++
+    }
+  }
+  return n
 }
 
 /* ───────────────────────── Session state ───────────────────────── */
@@ -235,6 +255,8 @@ export interface SessionState {
   shownCount: number
   /** The last few cards shown (sibling / category / repeat-run checks). */
   lastShown: Shown[]
+  /** Planned cards shown per note (sibling cap). Missing in sessions parked by older versions. */
+  noteShown?: Record<string, number>
   /** Cards finished this session (each once). */
   done: string[]
   answered: number
@@ -317,6 +339,7 @@ function pickPlanned(s: SessionState, info: CardLookup): { list: ListName; index
 
   const ok = (id: string, lv: Level) => {
     const c = info(id)!
+    if (c.noteId && (s.noteShown?.[c.noteId] ?? 0) >= STUDY.maxSiblingsPerSession) return false
     if (lv.leech && s.leechesShown >= leechCap && isLeech(c)) return false
     if (lv.sibling && c.noteId && c.noteId === last?.note) return false
     if (lv.category && !s.partial && catRun >= STUDY.maxCategoryRun && categoryOf(c) === last?.cat) return false
@@ -359,7 +382,14 @@ function pickPlanned(s: SessionState, info: CardLookup): { list: ListName; index
   }
   // Nothing passes the leech cap: fill the session anyway, unless the cap is strict.
   if (STUDY.leechCapStrict) return null
-  for (const l of order) if (list(s, l).length) return { list: l, index: 0 }
+  const underCap = (id: string) => {
+    const note = info(id)!.noteId
+    return !note || (s.noteShown?.[note] ?? 0) < STUDY.maxSiblingsPerSession
+  }
+  for (const l of order) {
+    const index = list(s, l).findIndex(underCap)
+    if (index !== -1) return { list: l, index }
+  }
   return null
 }
 
@@ -373,6 +403,7 @@ function show(s: SessionState, id: string, kind: ShowKind, info: CardLookup): Se
 /** Takes a planned card off its list and puts it on screen. */
 function showPlanned(s: SessionState, pick: { list: ListName; index: number }, info: CardLookup): SessionState {
   const id = list(s, pick.list)[pick.index]
+  const note = info(id)!.noteId
   return show(
     {
       ...s,
@@ -381,6 +412,7 @@ function showPlanned(s: SessionState, pick: { list: ListName; index: number }, i
       newShown: s.newShown + (pick.list === 'fresh' ? 1 : 0),
       reviewsShown: s.reviewsShown + (pick.list === 'reviews' || (s.coverFirst && pick.list === 'priority') ? 1 : 0),
       leechesShown: s.leechesShown + (isLeech(info(id)!) ? 1 : 0),
+      noteShown: note ? { ...s.noteShown, [note]: (s.noteShown?.[note] ?? 0) + 1 } : s.noteShown,
     },
     id,
     'planned',
@@ -466,6 +498,40 @@ export function rateCurrent(state: SessionState, rating: Rating, info: CardLooku
     s = { ...s, done: [...s.done, cur.id] }
   }
   return nextCard(s, info, now)
+}
+
+/**
+ * A card was deleted during the session (`card` = how it was before deleting). It leaves every
+ * list, its pending repeats and the end-phase queue; it doesn't count as answered. If it was the
+ * planned card on screen, its slot goes to another planned card (when one is left), and its note
+ * gets its sibling slot back. Then the next card is put on screen when it was the current one.
+ * `info` must already return undefined for it.
+ */
+export function dropCard(state: SessionState, card: Pick<SchedCard, 'id' | 'noteId'>, info: CardLookup, now: number): SessionState {
+  const id = card.id
+  const without = (ids: string[]) => ids.filter((x) => x !== id)
+  const onScreen = state.current?.id === id
+  const plannedOnScreen = onScreen && state.current!.kind === 'planned'
+  let noteShown = state.noteShown
+  if (plannedOnScreen && card.noteId && noteShown?.[card.noteId]) noteShown = { ...noteShown, [card.noteId]: noteShown[card.noteId] - 1 }
+  const s: SessionState = {
+    ...state,
+    priority: without(state.priority),
+    reviews: without(state.reviews),
+    fresh: without(state.fresh),
+    extra: without(state.extra ?? []),
+    pending: state.pending.filter((p) => p.id !== id),
+    finals: state.finals === null ? null : without(state.finals),
+    againOpen: without(state.againOpen),
+    done: without(state.done),
+    plannedShown: state.plannedShown - (plannedOnScreen ? 1 : 0),
+    noteShown,
+    current: onScreen ? null : state.current,
+  }
+  // The quota can't exceed what is left to pick (else "left" would never reach 0).
+  const left = [...s.priority, ...s.reviews, ...s.fresh, ...(s.extra ?? [])].map(info).filter((c): c is SchedCard => !!c)
+  s.quota = Math.min(s.quota, s.plannedShown + cappedCount(left, s.noteShown ?? {}))
+  return onScreen ? nextCard(s, info, now) : s
 }
 
 /** The planned cards in the order they'd come if nothing were answered. */

@@ -249,7 +249,8 @@ function imageRow(index: number, item: Record<string, unknown>, tags: string[]):
   const row: ImportRow = { index, type: 'image', front: file || 'תמונה', back: '', tags, status: 'ok', cards: [], key: '' }
   if (!file) return { ...row, status: 'error', note: 'חסר שם קובץ תמונה ("image")' }
   const modeRaw = typeof item.mode === 'string' ? item.mode.trim().toLowerCase() : ''
-  const mode = MODES[modeRaw] ?? 'hideOne'
+  // Missing mode: hide all (other labels visible would give answers away).
+  const mode = MODES[modeRaw] ?? 'hideAll'
   const rawMasks = Array.isArray(item.masks) ? item.masks : []
   const masks: WantedMask[] = []
   let dropped = 0

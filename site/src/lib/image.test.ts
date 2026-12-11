@@ -22,3 +22,24 @@ describe('image file checks', () => {
     expect(checkImageFile({ type: 'image/jpeg', size: 21 * 1024 * 1024 })).toMatch(/20MB/)
   })
 })
+
+import { CHUNK_CHARS, joinChunks, MAX_HIRES_CHUNKS, splitChunks } from './image'
+describe('zoom copy chunks', () => {
+  const url = 'data:image/webp;base64,' + 'A'.repeat(2500)
+  it('splits a data URL into chunk strings and joins them back', () => {
+    const parts = splitChunks(url, 1000)!
+    expect(parts).toHaveLength(3)
+    expect(parts.every((p) => p.length <= 1000)).toBe(true)
+    expect(joinChunks(parts, 3)).toBe(url)
+  })
+  it('refuses more chunks than the rules allow', () => {
+    expect(splitChunks('x'.repeat(CHUNK_CHARS * MAX_HIRES_CHUNKS + 1))).toBeNull()
+    expect(splitChunks('x'.repeat(CHUNK_CHARS * MAX_HIRES_CHUNKS))).toHaveLength(MAX_HIRES_CHUNKS)
+  })
+  it('a missing or tampered chunk gives null (the study copy is used instead)', () => {
+    const parts = splitChunks(url, 1000)!
+    expect(joinChunks([parts[0], undefined, parts[2]], 3)).toBeNull()
+    expect(joinChunks(parts.slice(0, 2), 3)).toBeNull()
+    expect(joinChunks(['javascript:', 'alert(1)'], 2)).toBeNull()
+  })
+})

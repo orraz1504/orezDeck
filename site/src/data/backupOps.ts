@@ -1,6 +1,6 @@
 /** Export / restore of all the user's data (no automatic backups on the Spark plan). */
 import { BACKUP_APP, BACKUP_VERSION, backupFileName, parseBackup, type Backup } from '../lib/backup'
-import { addCards, createDeck, fetchCards, fetchDecks, fetchImage, saveImage, updateDeck, type NewCard } from './store'
+import { addCards, applyNotePlan, createDeck, fetchCards, fetchDecks, fetchHires, fetchImage, fetchNotes, saveImage, updateDeck, type NewCard } from './store'
 
 export async function exportBackup(onProgress?: (msg: string) => void): Promise<{ decks: number; cards: number; images: number }> {
   const decks = await fetchDecks()
@@ -9,16 +9,21 @@ export async function exportBackup(onProgress?: (msg: string) => void): Promise<
   for (const [i, d] of decks.entries()) {
     onProgress?.(`קורא חפיסה ${i + 1} מתוך ${decks.length}…`)
     const deckCards = await fetchCards(d.id)
+    const notes = await fetchNotes(d.id)
     cards += deckCards.length
     const rest: Partial<typeof d> = { ...d }
     delete rest.stats
-    backup.decks.push({ ...(rest as typeof d), cards: deckCards })
+    backup.decks.push({ ...(rest as typeof d), cards: deckCards, notes })
   }
-  const imageIds = [...new Set(backup.decks.flatMap((d) => d.cards.map((c) => c.imageId)).filter((x): x is string => !!x))]
+  const imageIds = [
+    ...new Set(backup.decks.flatMap((d) => [...d.cards.map((c) => c.imageId), ...(d.notes ?? []).map((n) => n.imageId)]).filter((x): x is string => !!x)),
+  ]
   for (const [i, id] of imageIds.entries()) {
     onProgress?.(`מוריד תמונה ${i + 1} מתוך ${imageIds.length}…`)
     const img = await fetchImage(id)
-    if (img) backup.images[id] = { data: img.data, width: img.width, height: img.height }
+    if (!img) continue
+    const hires = img.hires ? await fetchHires(id, img.hires) : null
+    backup.images[id] = { data: img.data, width: img.width, height: img.height, ...(hires && img.hires ? { hires: { data: hires, width: img.hires.width, height: img.hires.height } } : {}) }
   }
 
   const blob = new Blob([JSON.stringify(backup)], { type: 'application/json' })
@@ -38,13 +43,19 @@ export async function exportBackup(onProgress?: (msg: string) => void): Promise<
 export async function restoreBackup(file: File, onProgress?: (msg: string) => void) {
   const parsed = parseBackup(await file.text())
   const imageMap = new Map<string, string>()
-  for (const [oldId, img] of Object.entries(parsed.images)) imageMap.set(oldId, saveImage(img))
+  for (const [oldId, img] of Object.entries(parsed.images)) {
+    imageMap.set(oldId, saveImage({ data: img.data, width: img.width, height: img.height }, img.hires))
+  }
 
   let cards = 0
   for (const [i, d] of parsed.decks.entries()) {
     onProgress?.(`משחזר חפיסה ${i + 1} מתוך ${parsed.decks.length}…`)
     const id = await createDeck({ name: d.name, examDate: d.examDate, examTime: d.examTime, examLabel: d.examLabel })
     await updateDeck(id, { roundNumber: d.roundNumber, lastRoundEndedAt: d.lastRoundEndedAt })
+    for (const n of d.notes) {
+      const imageId = imageMap.get(n.imageId)
+      if (imageId) await applyNotePlan(id, { create: [], update: [], remove: [], note: { ...n, imageId } })
+    }
     const restored = d.cards.map((c) => ({ ...c, imageId: c.imageId ? imageMap.get(c.imageId) : undefined }) as NewCard)
     await addCards(id, restored)
     cards += restored.length

@@ -53,14 +53,15 @@ service cloud.firestore {
     // mask across its cards. The count is checked on the whole list (max 100, = MAX_MASKS in
     // src/lib/types.ts). All of this runs only when masks change, not on every rating.
     function validMask(m) {
-      return m.keys().hasOnly(['id', 'x', 'y', 'w', 'h', 'label', 'source'])
+      return m.keys().hasOnly(['id', 'x', 'y', 'w', 'h', 'label', 'source', 'hint', 'note', 'group'])
         && m.keys().hasAll(['id', 'x', 'y', 'w', 'h'])
         && m.x is number && m.x >= 0 && m.x <= 1
         && m.y is number && m.y >= 0 && m.y <= 1
         && m.w is number && m.w >= 0 && m.w <= 1
         && m.h is number && m.h >= 0 && m.h <= 1
         && (!('label' in m) || str(m.label, 200))
-        && (!('source' in m) || m.source in ['ocr', 'claude', 'manual']);
+        && (!('source' in m) || m.source in ['ocr', 'claude', 'manual'])
+        && optStr(m, 'hint', 60) && optStr(m, 'note', 2000) && optStr(m, 'group', 40);
     }
 
     function validMasks(d) {
@@ -81,7 +82,7 @@ service cloud.firestore {
 
     function validCard(d) {
       return d.keys().hasOnly(['type', 'tags', 'createdAt', 'noteId', 'front', 'back', 'text', 'clozeIndex',
-            'imageId', 'masks', 'maskId', 'maskIndex', 'occlusionMode', 'revealStyle', 'prompt', 'group', 'variants',
+            'imageId', 'masks', 'maskId', 'maskIndex', 'direction', 'occlusionMode', 'revealStyle', 'prompt', 'group', 'variants',
             'lastVariant', 'mastery', 'lastSeen', 'lapses', 'seenInRound', 'lastRating',
             'lapsesSinceEdit', 'lastAnswerMs'])
         && d.keys().hasAll(['type', 'tags', 'createdAt', 'mastery', 'lapses', 'seenInRound'])
@@ -104,16 +105,57 @@ service cloud.firestore {
         && masksOk(d)
         && (!('variants' in d) || (d.variants is list && d.variants.size() <= 30))
         && (!('occlusionMode' in d) || d.occlusionMode in ['hideOne', 'hideAll'])
-        && (!('revealStyle' in d) || d.revealStyle in ['label', 'image']);
+        && (!('revealStyle' in d) || d.revealStyle in ['label', 'image'])
+        && (!('direction' in d) || d.direction in ['name', 'locate']);
     }
 
-    // One compressed image per document: WebP/JPEG data URL under 950 KB.
+    // ===== Image notes =====
+    // One doc per occluded image: its boxes and settings (its cards keep only maskId / direction).
+    // Without loops the rules can't check every box of a list in one write (see above), so the
+    // list's size and its first box are checked; the app validates the rest before saving, and only
+    // the allow-listed account can write here at all.
+    function validNote(d) {
+      return d.keys().hasOnly(['type', 'imageId', 'masks', 'occlusionMode', 'revealStyle', 'prompt', 'extra',
+            'locate', 'typeAnswer', 'tags', 'createdAt'])
+        && d.keys().hasAll(['type', 'imageId', 'masks', 'occlusionMode', 'revealStyle', 'prompt', 'tags', 'createdAt'])
+        && d.type == 'image'
+        && str(d.imageId, 100)
+        && d.masks is list && d.masks.size() >= 1 && d.masks.size() <= 100
+        && validMask(d.masks[0])
+        && d.occlusionMode in ['hideOne', 'hideAll']
+        && d.revealStyle in ['label', 'image']
+        && str(d.prompt, 500)
+        && optStr(d, 'extra', 20000)
+        && (!('locate' in d) || d.locate is bool)
+        && (!('typeAnswer' in d) || d.typeAnswer is bool)
+        && d.tags is list && d.tags.size() <= 20
+        && isTime(d.createdAt);
+    }
+
+    // One compressed image per document: WebP/JPEG data URL under 950 KB. `hires` describes an
+    // optional sharper copy for zooming, split over images/{id}/chunks/{0…chunks-1}.
+    function validHires(h) {
+      return h is map && h.keys().hasOnly(['width', 'height', 'chunks']) && h.keys().hasAll(['width', 'height', 'chunks'])
+        && h.width is int && h.width >= 1 && h.width <= 4000
+        && h.height is int && h.height >= 1 && h.height <= 20000
+        && h.chunks is int && h.chunks >= 1 && h.chunks <= 4;
+    }
+
     function validImage(d) {
-      return d.keys().hasOnly(['data', 'width', 'height'])
+      return d.keys().hasOnly(['data', 'width', 'height', 'hires'])
         && d.data is string && d.data.size() < 950000
         && d.data.matches('^data:image/(webp|jpeg);base64,[A-Za-z0-9+/=]+$')
         && d.width is int && d.width >= 1 && d.width <= 4000
-        && d.height is int && d.height >= 1 && d.height <= 20000;
+        && d.height is int && d.height >= 1 && d.height <= 20000
+        && (!('hires' in d) || validHires(d.hires));
+    }
+
+    // A piece of a zoom copy's data URL (the app joins and checks the pieces when loading).
+    function validChunk(n, d) {
+      return n in ['0', '1', '2', '3']
+        && d.keys().hasOnly(['data'])
+        && d.data is string && d.data.size() >= 1 && d.data.size() <= 800000
+        && d.data.matches('^[A-Za-z0-9+/=:;,a-z-]+$');
     }
 
     function validReview(d) {
@@ -135,12 +177,23 @@ service cloud.firestore {
           allow read, delete: if isMe(uid);
           allow create, update: if isMe(uid) && validCard(request.resource.data);
         }
+
+        match /notes/{noteId} {
+          allow read, delete: if isMe(uid);
+          allow create, update: if isMe(uid) && validNote(request.resource.data);
+        }
       }
 
       match /images/{imageId} {
         allow get, delete: if isMe(uid);   // listing isn't needed
         allow create: if isMe(uid) && validImage(request.resource.data);
         allow update: if false;            // images never change after saving
+
+        match /chunks/{n} {
+          allow get, delete: if isMe(uid);
+          allow create: if isMe(uid) && validChunk(n, request.resource.data);
+          allow update: if false;
+        }
       }
 
       match /reviews/{reviewId} {

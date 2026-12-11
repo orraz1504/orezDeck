@@ -1,4 +1,5 @@
 import { clozePlain } from './cloze'
+import { targetLabel, targetMasks } from './occlusion'
 import type { Card } from './types'
 
 /** The parts of a card worth showing Claude (no progress, ids or images). */
@@ -8,8 +9,8 @@ function cardContent(card: Card): Record<string, unknown> {
   else if (card.front) out.front = card.front
   if (card.back) out.back = card.back
   if (card.type === 'image') {
-    out.prompt = card.prompt
-    out.answer = card.masks?.find((m) => m.id === card.maskId)?.label
+    out.prompt = card.direction === 'locate' ? 'איפה זה בתמונה?' : card.prompt
+    out.answer = targetLabel(targetMasks(card.masks, card.maskId)) || undefined
   }
   if (card.type === 'problem') {
     out.group = card.group

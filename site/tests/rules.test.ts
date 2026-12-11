@@ -4,7 +4,7 @@
  * The placeholder UID in firestore.rules is replaced with "me" for the tests.
  */
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing'
-import { collection, collectionGroup, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore'
+import { collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore'
 import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
 
@@ -263,6 +263,105 @@ describe('images', () => {
     await assertFails(updateDoc(ref(), { width: 200 }))
     await assertFails(getDocs(collection(me(), 'users/me/images')))
     await assertSucceeds(deleteDoc(ref()))
+  })
+})
+
+describe('image notes (one doc per occluded image)', () => {
+  beforeEach(() => seed('users/me/decks/d1', deck))
+  const noteRef = (id = 'n1') => doc(me(), `users/me/decks/d1/notes/${id}`)
+  const mask = (i: number, extra: object = {}) => ({ id: `m${i}`, x: 0.1, y: 0.2, w: 0.15, h: 0.05, label: `Label ${i}`, source: 'ocr', ...extra })
+  const note = {
+    type: 'image',
+    imageId: 'i1',
+    masks: [mask(0, { hint: 'שריר', note: '**innervation**', group: 'g1' }), mask(1, { group: 'g1' }), mask(2)],
+    occlusionMode: 'hideAll',
+    revealStyle: 'image',
+    prompt: 'מה המבנה המסומן?',
+    extra: 'הסבר',
+    locate: true,
+    typeAnswer: false,
+    tags: ['לב'],
+    createdAt: now,
+  }
+
+  it('accepts a note, can be read, listed, updated and deleted', async () => {
+    await assertSucceeds(setDoc(noteRef(), note))
+    await assertSucceeds(getDocs(collection(me(), 'users/me/decks/d1/notes')))
+    await assertSucceeds(updateDoc(noteRef(), { masks: [mask(2)] }))
+    await assertSucceeds(deleteDoc(noteRef()))
+  })
+
+  it('accepts up to 100 masks and rejects more, or none', async () => {
+    await assertSucceeds(setDoc(noteRef(), { ...note, masks: Array.from({ length: 100 }, (_, i) => mask(i)) }))
+    await assertFails(setDoc(noteRef(), { ...note, masks: Array.from({ length: 101 }, (_, i) => mask(i)) }))
+    await assertFails(setDoc(noteRef(), { ...note, masks: [] }))
+  })
+
+  it('rejects unknown fields, bad settings and a bad first mask', async () => {
+    await assertFails(setDoc(noteRef(), { ...note, evil: 1 }))
+    await assertFails(setDoc(noteRef(), { ...note, type: 'cloze' }))
+    await assertFails(setDoc(noteRef(), { ...note, occlusionMode: 'hideSome' }))
+    await assertFails(setDoc(noteRef(), { ...note, locate: 'yes' }))
+    await assertFails(setDoc(noteRef(), { ...note, extra: 'x'.repeat(20_001) }))
+    await assertFails(setDoc(noteRef(), { ...note, masks: [mask(0, { hint: 'x'.repeat(61) })] }))
+    await assertFails(setDoc(noteRef(), { ...note, masks: [mask(0, { note: 'x'.repeat(2001) })] }))
+    await assertFails(setDoc(noteRef(), { ...note, masks: [mask(0, { group: 'x'.repeat(41) })] }))
+    const rest: Record<string, unknown> = { ...note }
+    delete rest.imageId
+    await assertFails(setDoc(noteRef(), rest))
+  })
+
+  it("other users can't touch notes", async () => {
+    await seed('users/me/decks/d1/notes/n1', note)
+    await assertFails(getDoc(doc(eve(), 'users/me/decks/d1/notes/n1')))
+    await assertFails(setDoc(doc(eve(), 'users/me/decks/d1/notes/n2'), note))
+  })
+
+  it('cards of a note store no masks; direction is name / locate', async () => {
+    const c = { ...card, type: 'image', imageId: 'i1', noteId: 'n1', maskId: 'g:g1' }
+    await assertSucceeds(setDoc(doc(me(), 'users/me/decks/d1/cards/a'), c))
+    await assertSucceeds(setDoc(doc(me(), 'users/me/decks/d1/cards/b'), { ...c, direction: 'locate' }))
+    await assertFails(setDoc(doc(me(), 'users/me/decks/d1/cards/c'), { ...c, direction: 'sideways' }))
+  })
+
+  it('an older card moves to its note: its own masks and settings are removed', async () => {
+    const legacy = { ...card, type: 'image', imageId: 'i1', noteId: 'n1', maskId: 'm0', maskIndex: 0, masks: [mask(0)], occlusionMode: 'hideOne', revealStyle: 'label', prompt: 'x' }
+    await seed('users/me/decks/d1/cards/old', legacy)
+    await assertSucceeds(
+      updateDoc(doc(me(), 'users/me/decks/d1/cards/old'), {
+        masks: deleteField(),
+        maskIndex: deleteField(),
+        occlusionMode: deleteField(),
+        revealStyle: deleteField(),
+        prompt: deleteField(),
+        tags: ['x'],
+      }),
+    )
+  })
+})
+
+describe('zoom copies (image chunks)', () => {
+  const chunk = (id: string, n: string) => doc(me(), `users/me/images/${id}/chunks/${n}`)
+
+  it('an image may describe a zoom copy; chunks 0–3 hold its pieces', async () => {
+    await assertSucceeds(setDoc(doc(me(), 'users/me/images/i1'), { ...image, hires: { width: 2400, height: 1800, chunks: 2 } }))
+    await assertSucceeds(setDoc(chunk('i1', '0'), { data: 'data:image/webp;base64,UklGR' }))
+    await assertSucceeds(setDoc(chunk('i1', '1'), { data: 'AAAA+/==' }))
+    await assertSucceeds(getDoc(chunk('i1', '0')))
+    await assertSucceeds(deleteDoc(chunk('i1', '1')))
+    await assertSucceeds(deleteDoc(chunk('i1', '3'))) // a chunk that doesn't exist
+  })
+
+  it('rejects bad chunk ids, extra fields, oversized or non-base64 pieces, and edits', async () => {
+    await assertFails(setDoc(doc(me(), 'users/me/images/i1'), { ...image, hires: { width: 2400, height: 1800, chunks: 5 } }))
+    await assertFails(setDoc(doc(me(), 'users/me/images/i1'), { ...image, hires: { width: 2400, height: 1800 } }))
+    await assertFails(setDoc(chunk('i1', '4'), { data: 'AAAA' }))
+    await assertFails(setDoc(chunk('i1', '0'), { data: 'AAAA', x: 1 }))
+    await assertFails(setDoc(chunk('i1', '0'), { data: '<script>' }))
+    await assertFails(setDoc(chunk('i1', '0'), { data: 'A'.repeat(800_001) }))
+    await seed('users/me/images/i1/chunks/0', { data: 'AAAA' })
+    await assertFails(updateDoc(chunk('i1', '0'), { data: 'BBBB' }))
+    await assertFails(getDoc(doc(eve(), 'users/me/images/i1/chunks/0')))
   })
 })
 

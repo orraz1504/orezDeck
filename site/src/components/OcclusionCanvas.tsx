@@ -23,6 +23,8 @@ interface Props {
   rectClass?: (m: Mask) => string | undefined
   /** No new boxes beyond this. */
   maxMasks?: number
+  /** The number written on a box (default: its position, 1-based). Grouped boxes share one. */
+  numberOf?: (m: Mask, index: number) => number
 }
 
 type Drag =
@@ -50,7 +52,7 @@ const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
 /** A pointer that moves less than this (px) is a tap, not a drag. */
 const TAP_SLOP = 6
 
-export function OcclusionCanvas({ src, width, height, masks, selectedId, onSelect, onChange, newMaskId, caption, tool = 'draw', onGestureStart, onTap, rectClass, maxMasks }: Props) {
+export function OcclusionCanvas({ src, width, height, masks, selectedId, onSelect, onChange, newMaskId, caption, tool = 'draw', onGestureStart, onTap, rectClass, maxMasks, numberOf }: Props) {
   const frameRef = useRef<HTMLDivElement>(null)
   const layerRef = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<Drag | null>(null)
@@ -294,7 +296,7 @@ export function OcclusionCanvas({ src, width, height, masks, selectedId, onSelec
                 style={{ left: `${m.x * 100}%`, top: `${m.y * 100}%`, width: `${m.w * 100}%`, height: `${m.h * 100}%` }}
                 onPointerDown={(e) => startMove(e, m)}
               >
-                <span className="occ-rect__num">{i + 1}</span>
+                <span className="occ-rect__num">{numberOf ? numberOf(m, i) : i + 1}</span>
               </div>
             )
           })}
