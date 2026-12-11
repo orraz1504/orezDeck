@@ -3,9 +3,9 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Icon } from '../components/Icon'
 import { OcclusionCanvas, type CanvasTool } from '../components/OcclusionCanvas'
 import { OcrReview, type ReviewDraft } from '../components/OcrReview'
-import { Button, Checkbox, Field, IconButton, Spinner, Kbd, ModeCard, ProgressBar, Segmented, TagInput } from '../components/ui'
+import { Button, Checkbox, Field, IconButton, Spinner, Kbd, ProgressBar, Segmented, TagInput } from '../components/ui'
 import { applyDeletion, applyNotePlan, deleteImages, newId, saveImage, useCards, useDeck, useDecks, useImage } from '../data/store'
-import { ALLOWED_IMAGE_TYPES, compressImageSet, dataUrlBytes, dataUrlToBlob, type CompressedImage } from '../lib/image'
+import { ALLOWED_IMAGE_TYPES, compressImageSet, dataUrlToBlob, type CompressedImage } from '../lib/image'
 import { overlapRatio } from '../lib/ocr/labels'
 import { finalMasks, masksFromDetected } from '../lib/ocr/review'
 import { planCardDeletion, planOcclusionNote } from '../lib/notes'
@@ -17,7 +17,9 @@ import { goBack, returnPath } from '../lib/nav'
 /**
  * Image occlusion editor. A picked / pasted image is compressed in the browser
  * (WebP, ≤1400 px, ~300 KB) and saved to users/{uid}/images when the cards are
- * saved. Masks are stored on each card in relative (0–1) coordinates.
+ * saved. Boxes (relative 0–1) and settings are saved in the image's note doc. A freshly
+ * picked image is run through text detection at once; the rarely changed settings are folded
+ * away under "הגדרות".
  */
 /** A group left with one box is no group. */
 function soloGroups(masks: Mask[]): Mask[] {
@@ -66,7 +68,14 @@ function OcclusionEditor() {
   >(null)
   const [compressing, setCompressing] = useState(false)
   const [imageError, setImageError] = useState<string | null>(null)
+  /** A neutral message under the image (e.g. detection found no text). */
+  const [notice, setNotice] = useState<string | null>(null)
   const [masks, setMasks] = useState<Mask[]>(first?.masks ?? [])
+  /** The latest boxes, for async work (detection) started before they changed. */
+  const masksRef = useRef(masks)
+  useEffect(() => {
+    masksRef.current = masks
+  }, [masks])
   const [selected, setSelected] = useState<string | null>(null)
   // New images default to "hide all": the other labels would give the answer away.
   const [mode, setMode] = useState<OcclusionMode>(first?.occlusionMode ?? 'hideAll')
@@ -151,20 +160,55 @@ function OcclusionEditor() {
   const dims = pending ? { w: pending.width, h: pending.height } : stored.width ? { w: stored.width, h: stored.height! } : null
   const hasImage = !!pending || !!imageId
 
+  /** OCR the image (the original file when there is one) and review the boxes before adding them. */
+  const detect = async (file?: Blob) => {
+    const blob = file ?? pendingOriginal ?? (src ? dataUrlToBlob(src) : null)
+    if (!blob) return
+    setNotice(null)
+    setOcr({ phase: 'working', progress: 0, loading: true })
+    try {
+      const { detectLabels } = await import('../lib/ocr/detect')
+      let last = -1
+      const det = await detectLabels(blob, (f, stage) => {
+        if (Math.round(f * 100) === last) return
+        last = Math.round(f * 100)
+        setOcr({ phase: 'working', progress: f, loading: stage === 'load' })
+      })
+      // Labels already covered by a rectangle aren't offered again.
+      const fresh = det.labels.filter((d) => !masksRef.current.some((m) => overlapRatio(m, d) > 0.5))
+      if (!fresh.length) {
+        setOcr(null)
+        setNotice(masksRef.current.length ? 'לא נמצא טקסט חדש בתמונה.' : 'לא נמצא טקסט בתמונה. גררו על התמונה כדי לסמן מלבנים.')
+        return
+      }
+      setOcr({ phase: 'review', draft: { masks: masksFromDetected(fresh, () => 'm' + newId().slice(0, 8)), mode, tags } })
+    } catch (e) {
+      console.error('OCR failed', e)
+      setOcr(null)
+      setImageError(navigator.onLine ? 'הזיהוי האוטומטי נכשל.' : 'אין חיבור, ומנוע הזיהוי עוד לא נשמר במכשיר.')
+    }
+  }
+
   const loadFile = async (file: File | null | undefined) => {
     if (!file) return
     setCompressing(true)
     setImageError(null)
+    setNotice(null)
+    let ok = false
     try {
       const set = await compressImageSet(file)
       setPending(set.image)
       setPendingHires(set.hires)
       setPendingOriginal(file)
+      ok = true
     } catch (e) {
       setImageError(e instanceof Error ? e.message : 'לא הצלחתי לקרוא את התמונה')
     } finally {
       setCompressing(false)
     }
+    // A freshly picked image with no boxes yet: find its labels right away (the review lets
+    // the user pick which to keep, or cancel and draw by hand).
+    if (ok && !masksRef.current.length) void detect(file)
   }
 
   /** Phones have no Ctrl+V: read an image from the clipboard with the async Clipboard API. */
@@ -199,7 +243,7 @@ function OcclusionEditor() {
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [])
+  })
 
   // Delete / Backspace removes the selected rectangle, Ctrl/Cmd+Z undoes (when not typing)
   useEffect(() => {
@@ -227,29 +271,6 @@ function OcclusionEditor() {
     if (input && !input.value) input.focus({ preventScroll: true })
   }, [selected, masks.length, desktop, needsLabelsNow])
 
-  /** OCR the image (the original file when there is one) and review the boxes before adding them. */
-  const detect = async () => {
-    const blob = pendingOriginal ?? (src ? dataUrlToBlob(src) : null)
-    if (!blob) return
-    setOcr({ phase: 'working', progress: 0, loading: true })
-    try {
-      const { detectLabels } = await import('../lib/ocr/detect')
-      let last = -1
-      const det = await detectLabels(blob, (f, stage) => {
-        if (Math.round(f * 100) === last) return
-        last = Math.round(f * 100)
-        setOcr({ phase: 'working', progress: f, loading: stage === 'load' })
-      })
-      // Labels already covered by a rectangle aren't offered again.
-      const fresh = det.labels.filter((d) => !masks.some((m) => overlapRatio(m, d) > 0.5))
-      setOcr({ phase: 'review', draft: { masks: masksFromDetected(fresh, () => 'm' + newId().slice(0, 8)), mode, tags } })
-    } catch (e) {
-      console.error('OCR failed', e)
-      setOcr(null)
-      setImageError(navigator.onLine ? 'הזיהוי האוטומטי נכשל.' : 'אין חיבור, ומנוע הזיהוי עוד לא נשמר במכשיר.')
-    }
-  }
-
   const addDetected = (draft: ReviewDraft) => {
     const add = finalMasks(draft.masks)
     if (add.length) {
@@ -258,12 +279,6 @@ function OcclusionEditor() {
     }
     setOcr(null)
   }
-
-  const detectButton = (label = 'זיהוי תוויות אוטומטי') => (
-    <Button size="sm" icon="search" style={{ height: desktop ? 36 : 44 }} disabled={!src || !!ocr} onClick={detect}>
-      {label}
-    </Button>
-  )
 
   const ocrOverlay =
     ocr?.phase === 'working' ? (
@@ -354,10 +369,20 @@ function OcclusionEditor() {
     navigate(`/deck/${deckId}`, { replace: true })
   }
 
-  const createLabel = masks.length ? `${isNew ? 'צור' : 'שמור'} ${cardCount} כרטיסים` : 'צייר מלבנים'
+  const createLabel = masks.length ? `${isNew ? 'צור' : 'שמור'} ${cardCount} כרטיסים` : 'סמנו מלבנים'
+  const saveLabel = needsLabels && unlabeled > 0 ? `חסרות תוויות ל-${unlabeled} מלבנים` : createLabel
 
   const fileInput = (
-    <input ref={fileRef} type="file" accept={ALLOWED_IMAGE_TYPES.join(',')} hidden onChange={(e) => loadFile(e.target.files?.[0])} />
+    <input
+      ref={fileRef}
+      type="file"
+      accept={ALLOWED_IMAGE_TYPES.join(',')}
+      hidden
+      onChange={(e) => {
+        loadFile(e.target.files?.[0])
+        e.target.value = ''
+      }}
+    />
   )
 
   const canvasEl = hasImage ? (
@@ -385,35 +410,44 @@ function OcclusionEditor() {
     <button type="button" className="dropzone" style={{ minHeight: 260, justifyContent: 'center' }} onClick={() => fileRef.current?.click()}>
       <Icon name="image" size={32} />
       <div style={{ fontWeight: 600, color: 'var(--ink)' }}>בחירת תמונה</div>
-      {!touch && (
-        <div className="faint" style={{ fontSize: 13.5 }}>
-          או הדבקה מהלוח <Kbd>Ctrl+V</Kbd>
-        </div>
-      )}
+      <div className="faint" style={{ fontSize: 13.5 }}>
+        התוויות שבתמונה יזוהו ויכוסו אוטומטית
+        {!touch && (
+          <>
+            {' '}
+            · או הדבקה <Kbd>Ctrl+V</Kbd>
+          </>
+        )}
+      </div>
     </button>
   )
 
   const pasteButton = canReadClipboard && (
-    <Button icon="paste" onClick={pasteFromClipboard} style={{ fontSize: 14, flex: '1 0 auto' }}>
+    <Button icon="paste" onClick={pasteFromClipboard} style={{ fontSize: 14 }}>
       הדבקת תמונה
     </Button>
+  )
+
+  /** Image actions: detect again, replace. */
+  const imageActions = hasImage && (
+    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+      <Button size="sm" icon="search" disabled={!src || !!ocr} onClick={() => detect()}>
+        זיהוי טקסט
+      </Button>
+      <Button size="sm" variant="ghost" icon="image" onClick={() => fileRef.current?.click()}>
+        החלפת תמונה
+      </Button>
+    </div>
   )
 
   const canvas = (
     <>
       {canvasEl}
       {imageError && <div style={{ color: 'var(--again)', fontSize: 14 }}>{imageError}</div>}
+      {notice && <div className="muted" style={{ fontSize: 14 }}>{notice}</div>}
       {masks.length >= MAX_MASKS && (
         <div style={{ color: 'var(--again)', fontSize: 14 }}>
           {tooMany ? `יותר מ-${MAX_MASKS} מלבנים. מחקו ${masks.length - MAX_MASKS} כדי לשמור.` : `הגעתם למקסימום של ${MAX_MASKS} מלבנים לתמונה.`}
-        </div>
-      )}
-      {pending && (
-        <div className="faint" style={{ fontSize: 12.5 }}>
-          <span className="num">
-            {pending.width}×{pending.height} · {Math.round(dataUrlBytes(pending.data) / 1024)} KB
-          </span>{' '}
-          אחרי דחיסה
         </div>
       )}
     </>
@@ -450,103 +484,107 @@ function OcclusionEditor() {
     </div>
   )
 
-  const revealPicker = (
-    <div className="stack" style={{ gap: 8 }} role="radiogroup">
-      <div style={{ fontSize: 14, fontWeight: 600 }}>מה מופיע בצד התשובה</div>
-      <ModeCard
-        checked={revealStyle === 'label'}
-        onSelect={() => setRevealStyle('label')}
-        title="הטקסט שכתבתי"
-        desc="המלבן מתחלף בתווית שהקלדתי"
-      />
-      <ModeCard
-        checked={revealStyle === 'image'}
-        onSelect={() => setRevealStyle('image')}
-        title="התמונה המקורית"
-        desc="המלבן נעלם וחושף את מה שכתוב בתמונה. תוויות לא חובה."
-      />
-    </div>
-  )
-
-  const modePicker = (
-    <div className="stack" style={{ gap: 8 }} role="radiogroup">
-      <div style={{ fontSize: 14, fontWeight: 600 }}>מצב לימוד</div>
-      <ModeCard checked={mode === 'hideOne'} onSelect={() => setMode('hideOne')} title="הסתר אחד" desc="רק המלבן הנשאל מוסתר, שאר התוויות גלויות" />
-      <ModeCard checked={mode === 'hideAll'} onSelect={() => setMode('hideAll')} title="הסתר הכל, חשוף אחד" desc="כל המלבנים מוסתרים, הנשאל מודגש" />
-    </div>
-  )
-
-  /** The selected box: hint, note, group. */
+  /** Extras of the selected box (hint, note, group), folded away until asked for. */
   const details = selectedMask && (
-    <div className="stack occ-details">
-      <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-        <span style={{ fontSize: 14, fontWeight: 600 }}>
-          מלבן <span className="num">{targetNo.get(selectedMask.id)}</span>
-          {selectedMask.group && <span className="faint"> · בקבוצה עם {masks.filter((m) => m.group === selectedMask.group).length - 1} נוספים</span>}
-        </span>
-        <div className="row" style={{ gap: 6 }}>
+    <details className="occ-fold" key={selectedMask.id}>
+      <summary>
+        עוד למלבן <span className="num">{targetNo.get(selectedMask.id)}</span>: רמז, הערה, קיבוץ
+      </summary>
+      <div className="stack" style={{ gap: 10, paddingTop: 10 }}>
+        <Field label="רמז במלבן">
+          <input
+            className="input"
+            dir="auto"
+            enterKeyHint="done"
+            autoComplete="off"
+            maxLength={MAX_HINT}
+            placeholder="למשל: שריר, עצב, עורק"
+            value={selectedMask.hint ?? ''}
+            onBlur={endLabel}
+            onChange={(e) => setDetail(selectedMask.id, { hint: e.target.value })}
+          />
+        </Field>
+        <Field label="הערה בצד התשובה">
+          <textarea
+            className="input"
+            dir="auto"
+            rows={2}
+            maxLength={MAX_MASK_NOTE}
+            placeholder="תפקיד, עצבוב, דרך לזכור…"
+            value={selectedMask.note ?? ''}
+            onBlur={endLabel}
+            onChange={(e) => setDetail(selectedMask.id, { note: e.target.value })}
+          />
+        </Field>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <Button size="sm" variant={groupFrom ? 'primary' : 'secondary'} onClick={() => setGroupFrom(groupFrom ? null : selectedMask.id)} disabled={masks.length < 2}>
+            {groupFrom ? 'ביטול קיבוץ' : 'קיבוץ עם מלבן אחר'}
+          </Button>
           {selectedMask.group && (
             <Button size="sm" variant="ghost" onClick={() => leaveGroup(selectedMask.id)}>
               הוצאה מהקבוצה
             </Button>
           )}
-          <Button size="sm" variant={groupFrom ? 'primary' : 'secondary'} onClick={() => setGroupFrom(groupFrom ? null : selectedMask.id)} disabled={masks.length < 2}>
-            {groupFrom ? 'ביטול קיבוץ' : 'קיבוץ עם מלבן אחר'}
-          </Button>
         </div>
+        {groupFrom && <div className="faint" style={{ fontSize: 13 }}>הקישו על מלבן נוסף כדי לשאול על שניהם בכרטיס אחד (למשל אותו מבנה בשני צדדים).</div>}
       </div>
-      {groupFrom && <div className="faint" style={{ fontSize: 13 }}>הקישו על מלבן נוסף בתמונה כדי לשאול על שניהם בכרטיס אחד (למשל אותו מבנה בשני צדדים).</div>}
-      <Field label="רמז במלבן (לא חובה)">
-        <input
-          className="input"
-          dir="auto"
-          enterKeyHint="done"
-          autoComplete="off"
-          maxLength={MAX_HINT}
-          placeholder="למשל: שריר, עצב, עורק"
-          value={selectedMask.hint ?? ''}
-          onBlur={endLabel}
-          onChange={(e) => setDetail(selectedMask.id, { hint: e.target.value })}
-        />
-      </Field>
-      <Field label="הערה בצד התשובה (לא חובה)">
-        <textarea
-          className="input"
-          dir="auto"
-          rows={2}
-          maxLength={MAX_MASK_NOTE}
-          placeholder="תפקיד, עצבוב, דרך לזכור…"
-          value={selectedMask.note ?? ''}
-          onBlur={endLabel}
-          onChange={(e) => setDetail(selectedMask.id, { note: e.target.value })}
-        />
-      </Field>
-    </div>
+    </details>
   )
 
-  const options = (
-    <div className="stack" style={{ gap: 6 }}>
-      <Checkbox checked={locate} onChange={setLocate}>
-        גם כרטיסי "איפה…?": מקישים על המקום בתמונה
-      </Checkbox>
-      <Checkbox checked={typeAnswer} onChange={setTypeAnswer}>
-        הקלדת התשובה לפני החשיפה
-      </Checkbox>
-    </div>
+  /** Everything that rarely changes, folded into one section. */
+  const settings = (
+    <details className="occ-fold">
+      <summary>
+        הגדרות <span className="faint">· {mode === 'hideAll' ? 'הסתר הכל' : 'הסתר אחד'}{locate ? ' · איפה…?' : ''}{typeAnswer ? ' · הקלדה' : ''}</span>
+      </summary>
+      <div className="stack" style={{ gap: 14, paddingTop: 12 }}>
+        <Field label="מה מוסתר בשאלה">
+          <Segmented
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: 'hideAll', label: 'כל המלבנים' },
+              { value: 'hideOne', label: 'רק הנשאל' },
+            ]}
+          />
+        </Field>
+        <Field label="מה מופיע בתשובה">
+          <Segmented
+            value={revealStyle}
+            onChange={setRevealStyle}
+            options={[
+              { value: 'label', label: 'הטקסט שכתבתי' },
+              { value: 'image', label: 'התמונה המקורית' },
+            ]}
+          />
+        </Field>
+        <div className="stack" style={{ gap: 6 }}>
+          <Checkbox checked={locate} onChange={setLocate}>
+            גם כרטיסי "איפה…?": מקישים על המקום בתמונה
+          </Checkbox>
+          <Checkbox checked={typeAnswer} onChange={setTypeAnswer}>
+            הקלדת התשובה לפני החשיפה
+          </Checkbox>
+        </div>
+        <Field label="שאלה מעל התמונה">
+          <input className="input" dir="auto" enterKeyHint="done" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+        </Field>
+        <Field label="הסבר לכל התמונה, בצד התשובה">
+          <textarea className="input" dir="auto" rows={3} maxLength={MAX_EXTRA} value={extra} onChange={(e) => setExtra(e.target.value)} />
+        </Field>
+        {!isNew && siblings.length > 0 && (
+          <Button variant="ghost" icon="trash" onClick={remove} style={{ color: 'var(--again)', alignSelf: 'flex-start' }}>
+            מחיקת התמונה וכל הכרטיסים שלה
+          </Button>
+        )}
+      </div>
+    </details>
   )
 
-  const meta = (
-    <>
-      <Field label="שאלה מעל התמונה">
-        <input className="input" dir="auto" enterKeyHint="done" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
-      </Field>
-      <Field label="הסבר לכל התמונה, בצד התשובה (לא חובה)">
-        <textarea className="input" dir="auto" rows={3} maxLength={MAX_EXTRA} value={extra} onChange={(e) => setExtra(e.target.value)} />
-      </Field>
-      <Field label="תגיות">
-        <TagInput tags={tags} onChange={setTags} />
-      </Field>
-    </>
+  const tagsField = (
+    <Field label="תגיות">
+      <TagInput tags={tags} onChange={setTags} />
+    </Field>
   )
 
   return (
@@ -556,176 +594,127 @@ function OcclusionEditor() {
 
       {/* ─────────── Mobile ─────────── */}
       {!desktop && (
-      <div className="stack" style={{ flex: 1 }}>
-        <div className="topbar">
-          <IconButton icon="back" label="חזרה" onClick={back} />
-          <div className="topbar__title">הסתרת תמונה</div>
-          <button type="button" className="topbar__action" onClick={save} disabled={!valid || busy} style={!valid ? { color: 'var(--ink3)' } : undefined}>
-            שמירה
-          </button>
-        </div>
-        <div className="stack" style={{ gap: 12, padding: '4px 16px 16px' }}>
-          <Segmented
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: 'hideOne', label: 'הסתר אחד' },
-              { value: 'hideAll', label: 'הסתר הכל, חשוף אחד' },
-            ]}
-          />
-          <div className="stack" style={{ gap: 6 }}>
-            <span className="field__label">בצד התשובה</span>
-            <Segmented
-              value={revealStyle}
-              onChange={setRevealStyle}
-              options={[
-                { value: 'label', label: 'הטקסט שכתבתי' },
-                { value: 'image', label: 'התמונה המקורית' },
-              ]}
-            />
+        <div className="stack" style={{ flex: 1 }}>
+          <div className="topbar">
+            <IconButton icon="back" label="חזרה" onClick={back} />
+            <div className="topbar__title">הסתרת תמונה</div>
+            <span style={{ width: 44 }} />
           </div>
-          {hasImage && (
-            <div className="row occ-tools" style={{ gap: 6 }}>
-              <Segmented
-                className="spacer"
-                value={tool}
-                onChange={setTool}
-                label="כלי"
-                options={[
-                  { value: 'draw', label: <><Icon name="rect" size={16} /> ציור</> },
-                  { value: 'pan', label: <><Icon name="hand" size={16} /> גלילה</> },
-                ]}
-              />
-              <IconButton icon="undo" label="ביטול פעולה אחרונה" onClick={undo} disabled={!undoCount} />
-              <IconButton icon="trash" label="מחיקת המלבן המסומן" onClick={() => removeMask(selected)} disabled={!selected} />
-            </div>
-          )}
-          {canvas}
-          {hasImage && (
-            <div className="faint" style={{ fontSize: 13 }}>
-              {tool === 'draw' ? 'גררו על התמונה כדי לצייר מלבן. שתי אצבעות: זום והזזה.' : 'גלילה רגילה של הדף. שתי אצבעות: זום והזזה.'}
-            </div>
-          )}
-          {selectedMask && (
-            <div className="occ-inline-label">
-              <span className="occ-num">{masks.indexOf(selectedMask) + 1}</span>
-              <input
-                className="input"
-                dir="auto"
-                enterKeyHint="done"
-                autoComplete="off"
-                value={selectedMask.label}
-                maxLength={MAX_LABEL}
-                placeholder={needsLabels ? 'מה מוסתר כאן?' : 'תווית (לא חובה)'}
-                onBlur={endLabel}
-                onChange={(e) => setLabel(selectedMask.id, e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget.blur(), setSelected(null))}
-              />
-            </div>
-          )}
-          {details}
-          {hasImage && (
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              {detectButton()}
-              <Button className="spacer" icon="image" onClick={() => fileRef.current?.click()} style={{ fontSize: 14 }}>
-                החלפת תמונה
-              </Button>
-              {pasteButton}
-            </div>
-          )}
-          {!hasImage && !compressing && pasteButton}
-          {rectList}
-          {options}
-          {meta}
-          {!isNew && siblings.length > 0 && (
-            <Button variant="ghost" icon="trash" onClick={remove} style={{ color: 'var(--again)', alignSelf: 'flex-start' }}>
-              מחיקת התמונה וכל הכרטיסים שלה
+          <div className="stack" style={{ gap: 12, padding: '4px 16px 16px' }}>
+            {hasImage && (
+              <div className="row occ-tools" style={{ gap: 6 }}>
+                <Segmented
+                  className="spacer"
+                  value={tool}
+                  onChange={setTool}
+                  label="כלי"
+                  options={[
+                    { value: 'draw', label: <><Icon name="rect" size={16} /> ציור</> },
+                    { value: 'pan', label: <><Icon name="hand" size={16} /> גלילה</> },
+                  ]}
+                />
+                <IconButton icon="undo" label="ביטול פעולה אחרונה" onClick={undo} disabled={!undoCount} />
+                <IconButton icon="trash" label="מחיקת המלבן המסומן" onClick={() => removeMask(selected)} disabled={!selected} />
+              </div>
+            )}
+            {canvas}
+            {hasImage && (
+              <div className="faint" style={{ fontSize: 13 }}>
+                {tool === 'draw' ? 'גררו על התמונה כדי לסמן מלבן. שתי אצבעות: זום.' : 'גלילה רגילה של הדף. שתי אצבעות: זום.'}
+              </div>
+            )}
+            {!hasImage && !compressing && pasteButton}
+            {imageActions}
+            {selectedMask && (
+              <div className="occ-inline-label">
+                <span className="occ-num">{targetNo.get(selectedMask.id)}</span>
+                <input
+                  className="input"
+                  dir="auto"
+                  enterKeyHint="done"
+                  autoComplete="off"
+                  value={selectedMask.label}
+                  maxLength={MAX_LABEL}
+                  placeholder={needsLabels ? 'מה מוסתר כאן?' : 'תווית (לא חובה)'}
+                  onBlur={endLabel}
+                  onChange={(e) => setLabel(selectedMask.id, e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget.blur(), setSelected(null))}
+                />
+              </div>
+            )}
+            {details}
+            {rectList}
+            {hasImage && tagsField}
+            {hasImage && settings}
+          </div>
+          <div className="bottom-bar">
+            <Button variant="primary" size="lg" block disabled={!valid || busy} onClick={save}>
+              {saveLabel}
             </Button>
-          )}
+          </div>
         </div>
-        <div className="bottom-bar">
-          <Button variant="primary" size="lg" block disabled={!valid || busy} onClick={save}>
-            {needsLabels && unlabeled > 0 ? `חסרות תוויות ל-${unlabeled} מלבנים` : createLabel}
-          </Button>
-        </div>
-      </div>
       )}
 
       {/* ─────────── Desktop ─────────── */}
       {desktop && (
-      <div className="stack" style={{ flex: 1, minHeight: 0, height: '100dvh' }}>
-        <div className="editor-head">
-          <div className="row" style={{ gap: 12 }}>
-            <button type="button" className="icon-btn" aria-label="חזרה" onClick={back}>
-              <Icon name="back" size={20} />
-            </button>
-            <span style={{ fontSize: 17, fontWeight: 600 }}>{isNew ? 'כרטיס הסתרת תמונה חדש' : 'עריכת הסתרת תמונה'}</span>
-            <span className="faint" style={{ fontSize: 14 }}>
-              <bdi>{deck?.name}</bdi>
-            </span>
-          </div>
-          <div className="row" style={{ gap: 8 }}>
-            <Button variant="ghost" size="sm" style={{ height: 38 }} onClick={back}>
-              ביטול
-            </Button>
-            <Button variant="primary" size="sm" style={{ height: 38, padding: '0 18px' }} disabled={!valid || busy} onClick={save}>
-              {createLabel}
-            </Button>
-          </div>
-        </div>
-        <div className="row" style={{ flex: 1, minHeight: 0, alignItems: 'stretch' }}>
-          <div className="stack" style={{ flex: 1, padding: '18px 24px', gap: 14, minWidth: 0, overflowY: 'auto' }}>
+        <div className="stack" style={{ flex: 1, minHeight: 0, height: '100dvh' }}>
+          <div className="editor-head">
+            <div className="row" style={{ gap: 12 }}>
+              <button type="button" className="icon-btn" aria-label="חזרה" onClick={back}>
+                <Icon name="back" size={20} />
+              </button>
+              <span style={{ fontSize: 17, fontWeight: 600 }}>{isNew ? 'כרטיס תמונה חדש' : 'עריכת כרטיס תמונה'}</span>
+              <span className="faint" style={{ fontSize: 14 }}>
+                <bdi>{deck?.name}</bdi>
+              </span>
+            </div>
             <div className="row" style={{ gap: 8 }}>
-              <span className="btn btn--soft btn--sm" style={{ height: 36 }}>
-                <Icon name="rect" size={16} /> מלבן
-              </span>
-              <Button size="sm" icon="upload" style={{ height: 36 }} onClick={() => fileRef.current?.click()}>
-                העלאת תמונה
-              </Button>
-              <span className="btn btn--secondary btn--sm" style={{ height: 36 }}>
-                הדבקה <Kbd>Ctrl+V</Kbd>
-              </span>
-              {hasImage && detectButton()}
-              <Button size="sm" variant="ghost" style={{ height: 36 }} disabled={!selected} onClick={() => removeMask(selected)}>
-                מחיקת מלבן
-              </Button>
-              <Button size="sm" variant="ghost" icon="undo" style={{ height: 36 }} disabled={!undoCount} onClick={undo}>
+              <Button variant="ghost" size="sm" style={{ height: 38 }} onClick={back}>
                 ביטול
               </Button>
-              <span className="faint" style={{ marginInlineStart: 'auto', fontSize: 13 }}>
-                גרור על התמונה כדי לצייר מלבן · Ctrl+גלגלת לזום
-              </span>
-            </div>
-            {canvas}
-          </div>
-          <aside
-            className="stack"
-            style={{ width: 340, flex: 'none', borderInlineStart: '1px solid var(--line)', background: 'var(--surface)', padding: 20, gap: 16, overflowY: 'auto' }}
-          >
-            {modePicker}
-            {revealPicker}
-            {options}
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-              <span style={{ fontSize: 14, fontWeight: 600 }}>מלבנים</span>
-              <span className="faint" style={{ fontSize: 13 }}>
-                {masks.length} · כרטיס לכל מלבן או קבוצה
-              </span>
-            </div>
-            {rectList || (
-              <div className="faint" style={{ fontSize: 13.5 }}>
-                עדיין אין מלבנים.
-              </div>
-            )}
-            {details}
-            {meta}
-            {!isNew && siblings.length > 0 && (
-              <Button variant="ghost" icon="trash" onClick={remove} style={{ color: 'var(--again)', alignSelf: 'flex-start' }}>
-                מחיקת התמונה וכל הכרטיסים שלה
+              <Button variant="primary" size="sm" style={{ height: 38, padding: '0 18px' }} disabled={!valid || busy} onClick={save}>
+                {saveLabel}
               </Button>
-            )}
-          </aside>
+            </div>
+          </div>
+          <div className="row" style={{ flex: 1, minHeight: 0, alignItems: 'stretch' }}>
+            <div className="stack" style={{ flex: 1, padding: '18px 24px', gap: 12, minWidth: 0, overflowY: 'auto' }}>
+              {hasImage && (
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  {imageActions}
+                  <Button size="sm" variant="ghost" icon="undo" disabled={!undoCount} onClick={undo}>
+                    ביטול פעולה
+                  </Button>
+                  <span className="faint" style={{ marginInlineStart: 'auto', fontSize: 13 }}>
+                    גררו על התמונה כדי לסמן מלבן · Delete מוחק · Ctrl+גלגלת לזום
+                  </span>
+                </div>
+              )}
+              {canvas}
+            </div>
+            <aside
+              className="stack"
+              style={{ width: 340, flex: 'none', borderInlineStart: '1px solid var(--line)', background: 'var(--surface)', padding: 20, gap: 14, overflowY: 'auto' }}
+            >
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+                <span style={{ fontSize: 14, fontWeight: 600 }}>מלבנים</span>
+                {masks.length > 0 && (
+                  <span className="faint" style={{ fontSize: 13 }}>
+                    {cardCount} כרטיסים
+                  </span>
+                )}
+              </div>
+              {rectList || (
+                <div className="faint" style={{ fontSize: 13.5 }}>
+                  {hasImage ? 'גררו על התמונה כדי לסמן מלבן, או "זיהוי טקסט".' : 'בחרו או הדביקו תמונה.'}
+                </div>
+              )}
+              {details}
+              {tagsField}
+              {settings}
+            </aside>
+          </div>
         </div>
-      </div>
       )}
     </div>
   )

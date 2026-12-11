@@ -331,7 +331,7 @@ export function useCards(deckId: string | undefined) {
   const raw = useRawCards(deckId)
   const { notes, loading, error } = useNotes(deckId)
   const cards = useMemo(() => mergeNotes(raw.data, notes), [raw.data, notes])
-  return { cards, notes, loading: raw.loading || loading, error: raw.error ?? error }
+  return { cards, notes, rawCards: raw.data, loading: raw.loading || loading, error: raw.error ?? error }
 }
 
 /** The stored (unmerged) cards and notes of a deck, as last loaded (for undoing a delete). */
@@ -426,8 +426,9 @@ export function useSyncError(): SyncError | null {
 }
 
 /** Image cards store the index of their own mask, which firestore.rules validates. */
-function withMaskIndex<T extends Partial<Card>>(c: T): T {
-  if (!c.masks || !c.maskId) return c
+export function withMaskIndex<T extends Partial<Card>>(c: T): T {
+  // Not a list: no boxes, or a deleteField() sentinel (an older image moving to a note doc).
+  if (!Array.isArray(c.masks) || !c.maskId) return c
   const maskIndex = c.masks.findIndex((m) => m.id === c.maskId)
   return maskIndex >= 0 ? { ...c, maskIndex } : c
 }

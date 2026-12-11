@@ -211,3 +211,35 @@ export function resetLeechOnEdit(plan: NotePlan, existing: Card[]): NotePlan {
     }),
   }
 }
+
+/**
+ * Image notes whose move to a note doc stopped halfway: the note doc was written but some of
+ * its cards still carry their own copy of the boxes (an editor save crashed after writing the
+ * note, so new boxes got no card and old cards kept their copies). `rawCards` are the cards as
+ * stored, without note fields merged in.
+ */
+export function halfMovedNotes(rawCards: Card[], notes: ImageNote[]): ImageNote[] {
+  const stale = new Set(rawCards.filter((c) => c.type === 'image' && c.noteId && Array.isArray(c.masks)).map((c) => c.noteId!))
+  return notes.filter((n) => stale.has(n.id))
+}
+
+/** The plan that finishes such a note: the missing cards are created and the old copies dropped. */
+export function planNoteRepair(note: ImageNote, cards: Card[]): NotePlan {
+  const siblings = cards.filter((c) => c.type === 'image' && c.noteId === note.id)
+  return planOcclusionNote(
+    siblings,
+    note.id,
+    {
+      imageId: note.imageId,
+      masks: note.masks,
+      occlusionMode: note.occlusionMode,
+      revealStyle: note.revealStyle,
+      prompt: note.prompt,
+      extra: note.extra,
+      locate: note.locate,
+      typeAnswer: note.typeAnswer,
+      tags: note.tags ?? [],
+    },
+    note.createdAt,
+  )
+}

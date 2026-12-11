@@ -458,17 +458,49 @@
   line-height: 1.1;
 }
 
-/* The asked-about mask (question side) */
+/* The asked-about mask (question side): a vivid fill, a white edge and a pulsing halo, so it
+   stands out from the other (pale grey) boxes even when it is small. */
 .occ-mask--target {
-  background: var(--occ);
-  box-shadow: 0 0 0 4px var(--occ-soft);
+  z-index: 2;
+  background: var(--occ-target);
+  border: 2px solid #fff;
+  box-shadow:
+    0 0 0 2px var(--occ-target),
+    0 2px 10px rgb(0 0 0 / 0.35);
   color: #fff;
+  font-weight: 700;
+  overflow: visible;
+  animation: occ-pulse 1.6s ease-out infinite;
 }
 
-/* Other masks in "hide all" mode */
+@keyframes occ-pulse {
+  0% {
+    box-shadow:
+      0 0 0 2px var(--occ-target),
+      0 0 0 2px color-mix(in oklch, var(--occ-target) 60%, transparent),
+      0 2px 10px rgb(0 0 0 / 0.35);
+  }
+  100% {
+    box-shadow:
+      0 0 0 2px var(--occ-target),
+      0 0 0 14px color-mix(in oklch, var(--occ-target) 0%, transparent),
+      0 2px 10px rgb(0 0 0 / 0.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .occ-mask--target {
+    animation: none;
+    box-shadow:
+      0 0 0 2px var(--occ-target),
+      0 0 0 6px color-mix(in oklch, var(--occ-target) 35%, transparent);
+  }
+}
+
+/* Other masks ("hide all", boxes already asked, "where is …?"): pale and quiet */
 .occ-mask--other {
   background: var(--mask);
-  opacity: 0.85;
+  border: 1px solid var(--mask-edge);
 }
 
 /* Revealed target (answer side) */
@@ -1928,4 +1960,39 @@ math-field.math-editor__field {
 
 .occ-rect--pick {
   border: 2px dashed var(--accent);
+}
+
+/* Image editor: folded sections (box extras, settings) */
+.occ-fold {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 10px 12px;
+}
+
+.occ-fold > summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+}
+
+.occ-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.occ-fold > summary::before {
+  content: '‹';
+  display: inline-block;
+  width: 1em;
+  color: var(--ink3);
+  transition: transform 0.15s;
+}
+
+.occ-fold[open] > summary::before {
+  transform: rotate(-90deg);
 }

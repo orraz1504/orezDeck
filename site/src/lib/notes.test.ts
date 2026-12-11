@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { returnPath } from './nav'
-import { changesContent, planCardDeletion, planClozeNote, planOcclusionNote, resetLeechOnEdit, type ImageNoteData } from './notes'
-import type { Card, Mask } from './types'
+import { changesContent, halfMovedNotes, planCardDeletion, planNoteRepair, planClozeNote, planOcclusionNote, resetLeechOnEdit, type ImageNoteData } from './notes'
+import type { Card, ImageNote, Mask } from './types'
 
 const card = (p: Partial<Card>): Card => ({
   id: 'x',
@@ -195,5 +195,46 @@ describe('planCardDeletion', () => {
     const cz = [card({ id: 'c1', type: 'cloze', noteId: 't', clozeIndex: 1 }), card({ id: 'c2', type: 'cloze', noteId: 't', clozeIndex: 2 })]
     const plan = planCardDeletion([cz[0]], cz, new Set())
     expect(plan).toEqual({ cards: ['c1'], notes: [], deleteNotes: [], cardMasks: [], images: [] })
+  })
+})
+
+describe('repairing an image left half-moved to its note doc', () => {
+  const boxes: Mask[] = [
+    { id: 'm1', x: 0, y: 0, w: 0.1, h: 0.1, label: 'A' },
+    { id: 'm2', x: 0.3, y: 0, w: 0.1, h: 0.1, label: 'B' },
+    { id: 'm3', x: 0.6, y: 0, w: 0.1, h: 0.1, label: 'C' },
+  ]
+  const note: ImageNote = {
+    id: 'n',
+    type: 'image',
+    imageId: 'img',
+    masks: boxes,
+    occlusionMode: 'hideAll',
+    revealStyle: 'label',
+    prompt: 'מה?',
+    tags: ['t'],
+    createdAt: 5,
+  }
+  // The crash left the old cards with their own copy of the (two) old boxes, and no card for m3.
+  const raw = [
+    card({ id: 'c1', type: 'image', noteId: 'n', imageId: 'img', maskId: 'm1', masks: boxes.slice(0, 2), mastery: 3 }),
+    card({ id: 'c2', type: 'image', noteId: 'n', imageId: 'img', maskId: 'm2', masks: boxes.slice(0, 2) }),
+    card({ id: 'other', type: 'image', noteId: 'fine', imageId: 'img2', maskId: 'x' }),
+  ]
+
+  it('finds notes whose cards still carry boxes', () => {
+    const fine: ImageNote = { ...note, id: 'fine' }
+    expect(halfMovedNotes(raw, [note, fine]).map((x) => x.id)).toEqual(['n'])
+  })
+
+  it('creates the missing card and keeps the existing ones (and their progress)', () => {
+    // The store merges the note into the cards before planning.
+    const merged = raw.map((c) => (c.noteId === 'n' ? { ...c, masks: boxes } : c))
+    const plan = planNoteRepair(note, merged)
+    expect(plan.create.map((c) => c.maskId)).toEqual(['m3'])
+    expect(plan.update.map((u) => u.id).sort()).toEqual(['c1', 'c2'])
+    expect(plan.update.every((u) => !('lapsesSinceEdit' in u.patch))).toBe(true)
+    expect(plan.remove).toEqual([])
+    expect(plan.note?.id).toBe('n')
   })
 })

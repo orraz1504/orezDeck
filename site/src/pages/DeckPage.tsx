@@ -17,8 +17,8 @@ import {
   Spinner,
   useToast,
 } from '../components/ui'
-import { applyDeletion, deleteDeck, useCards, useDeck } from '../data/store'
-import { planCardDeletion } from '../lib/notes'
+import { applyDeletion, applyNotePlan, deleteDeck, useCards, useDeck } from '../data/store'
+import { halfMovedNotes, planCardDeletion, planNoteRepair } from '../lib/notes'
 import { clozePlain } from '../lib/cloze'
 import { examSummary, formatEpoch, n } from '../lib/format'
 import { planSession } from '../lib/scheduler'
@@ -43,7 +43,10 @@ export function DeckPage() {
   const { deckId } = useParams()
   const navigate = useNavigate()
   const { deck, loading } = useDeck(deckId)
-  const { cards, notes } = useCards(deckId)
+  const { cards, notes, rawCards } = useCards(deckId)
+  /** Images an earlier editor save left half-moved to their note doc (see halfMovedNotes). */
+  const broken = useMemo(() => halfMovedNotes(rawCards, notes), [rawCards, notes])
+  const [repairing, setRepairing] = useState(false)
 
   const [mode, setMode] = useState<StudyMode>('continue')
   const [size, setSize] = useState<SessionSize>(50)
@@ -373,6 +376,32 @@ export function DeckPage() {
                 {examSummary(deck)} · {n(stats.total)} כרטיסים
               </div>
             </div>
+
+            {broken.length > 0 && (
+              <div className="panel stack" style={{ padding: '12px 14px', gap: 8, borderColor: 'var(--hard)' }}>
+                <div style={{ fontSize: 14.5 }}>
+                  {broken.length === 1 ? 'תמונה אחת לא נשמרה עד הסוף' : `${n(broken.length)} תמונות לא נשמרו עד הסוף`} (תקלה בגרסה הקודמת): לחלק מהמלבנים
+                  חסרים כרטיסים. התיקון יוצר אותם ושומר את ההתקדמות של הקיימים.
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  style={{ alignSelf: 'flex-start' }}
+                  disabled={repairing}
+                  onClick={async () => {
+                    setRepairing(true)
+                    try {
+                      for (const note of broken) await applyNotePlan(deckId!, planNoteRepair(note, cards))
+                      showToast('התמונות תוקנו')
+                    } finally {
+                      setRepairing(false)
+                    }
+                  }}
+                >
+                  תיקון
+                </Button>
+              </div>
+            )}
 
             {stats.total > 0 && (
               <>
