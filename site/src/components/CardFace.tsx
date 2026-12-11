@@ -31,9 +31,54 @@ function PlainLine({ text, className }: { text: string; className?: string }) {
   )
 }
 
+/** An image picked in the editor and not saved yet (preview), or null when it is being removed. */
+export type AnswerImagePreview = { src: string; width: number; height: number } | null
+
+/**
+ * The picture on the answer side of a basic or cloze card (card.imageId), with a zoom button.
+ * The editor preview passes the picked, not yet saved image.
+ */
+function AnswerImage({ imageId, preview }: { imageId?: string; preview?: AnswerImagePreview }) {
+  const [zoom, setZoom] = useState(false)
+  const stored = useImage(preview === undefined ? imageId : undefined)
+  const zoomed = useHiresImage(preview === undefined ? imageId : undefined, zoom)
+  const img = preview === undefined ? stored : preview ? { ...preview, loading: false } : null
+  if (!img || (!img.src && !img.loading)) return null
+  const aspect = img.width && img.height ? img.width / img.height : 4 / 3
+  return (
+    <div className="answer-img occ-zoomable" onClick={(e) => e.stopPropagation()}>
+      {img.src ? <img src={img.src} alt="" width={img.width} height={img.height} /> : <div className="answer-img__loading" style={{ aspectRatio: aspect }} />}
+      {img.src && (
+        <button type="button" className="occ-zoom-btn" aria-label="הגדלת התמונה" onClick={() => setZoom(true)}>
+          <Icon name="zoom" size={20} />
+        </button>
+      )}
+      {zoom && img.src && (
+        <ZoomViewer onClose={() => setZoom(false)}>
+          <div style={{ width: `min(100%, calc((100dvh - 80px) * ${aspect}))` }}>
+            <img src={zoomed.src ?? img.src} alt="" style={{ width: '100%', display: 'block' }} />
+          </div>
+        </ZoomViewer>
+      )}
+    </div>
+  )
+}
+
 /** One side of a basic / cloze / image card, as shown in the study screen and editor preview. */
-export function CardFace({ card, revealed, image }: { card: Card; revealed: boolean; image?: ImageStudy }) {
+export function CardFace({
+  card,
+  revealed,
+  image,
+  answerImage,
+}: {
+  card: Card
+  revealed: boolean
+  image?: ImageStudy
+  /** Editor preview: the answer picture picked but not saved yet (null: being removed). */
+  answerImage?: AnswerImagePreview
+}) {
   if (card.type === 'image') return <ImageFace card={card} revealed={revealed} study={image} />
+  const picture = revealed && (answerImage !== undefined ? !!answerImage : !!card.imageId) && <AnswerImage imageId={card.imageId} preview={answerImage} />
 
   if (card.type === 'cloze') {
     return (
@@ -53,6 +98,7 @@ export function CardFace({ card, revealed, image }: { card: Card; revealed: bool
             <RichText className="study-card__note" text={card.back} />
           </>
         )}
+        {picture}
       </div>
     )
   }
@@ -70,6 +116,7 @@ export function CardFace({ card, revealed, image }: { card: Card; revealed: bool
         <>
           <hr className="divider" />
           <RichText className="study-card__a" text={card.back} />
+          {picture}
         </>
       )}
     </div>
@@ -110,7 +157,7 @@ function ImageFace({ card, revealed, study }: { card: Card; revealed: boolean; s
   const typing = !!study && wantsTyping(card)
   const tap = revealed && attempt?.tap ? { ...attempt.tap, hit: hitTarget(targets, attempt.tap) } : undefined
   const verdict = revealed && typing && attempt?.typed !== undefined ? checkAnswer(attempt.typed, targets.map((m) => m.label)) : undefined
-  const othersCovered = masks.some((m) => !targets.includes(m) && (direction === 'locate' || mode === 'hideAll' || study?.covered?.has(m.id)))
+  const othersCovered = masks.some((m) => !targets.includes(m) && (m.cover || direction === 'locate' || mode === 'hideAll' || study?.covered?.has(m.id)))
   const prompt = direction === 'locate' && label ? `איפה ${label}?` : card.prompt || DEFAULT_PROMPT
   const notes = [...new Set(targets.map((m) => m.note?.trim()).filter((x): x is string => !!x))]
   const onTap = !revealed && direction === 'locate' && study ? (p: { x: number; y: number }) => (study.setAttempt({ tap: p }), study.submit()) : undefined

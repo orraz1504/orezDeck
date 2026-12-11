@@ -74,6 +74,7 @@ function cleanMasks(v: unknown): Mask[] | undefined {
       ...(hint ? { hint } : {}),
       ...(note ? { note } : {}),
       ...(group ? { group } : {}),
+      ...(m.cover === true ? { cover: true } : {}),
     })
   }
   return out

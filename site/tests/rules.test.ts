@@ -297,6 +297,10 @@ describe('image notes (one doc per occluded image)', () => {
     await assertFails(setDoc(noteRef(), { ...note, masks: [] }))
   })
 
+  it('accepts a "hide only" box', async () => {
+    await assertSucceeds(setDoc(noteRef(), { ...note, masks: [mask(0, { cover: true }), mask(1)] }))
+  })
+
   it('rejects unknown fields, bad settings and a bad first mask', async () => {
     await assertFails(setDoc(noteRef(), { ...note, evil: 1 }))
     await assertFails(setDoc(noteRef(), { ...note, type: 'cloze' }))
@@ -306,6 +310,7 @@ describe('image notes (one doc per occluded image)', () => {
     await assertFails(setDoc(noteRef(), { ...note, masks: [mask(0, { hint: 'x'.repeat(61) })] }))
     await assertFails(setDoc(noteRef(), { ...note, masks: [mask(0, { note: 'x'.repeat(2001) })] }))
     await assertFails(setDoc(noteRef(), { ...note, masks: [mask(0, { group: 'x'.repeat(41) })] }))
+    await assertFails(setDoc(noteRef(), { ...note, masks: [mask(0, { cover: 'yes' })] }))
     const rest: Record<string, unknown> = { ...note }
     delete rest.imageId
     await assertFails(setDoc(noteRef(), rest))

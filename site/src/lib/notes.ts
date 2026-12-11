@@ -30,7 +30,7 @@ function plan<K>(existing: Card[], keys: K[], keyOf: (c: Card) => K, build: (k: 
 export function planClozeNote(
   existing: Card[],
   noteId: string,
-  data: { text: string; back: string; tags: string[] },
+  data: { text: string; back: string; tags: string[]; imageId?: string },
 ): NotePlan {
   return plan(existing, clozeIndices(data.text), (c) => c.clozeIndex ?? 0, (clozeIndex) => ({
     type: 'cloze',
@@ -39,6 +39,7 @@ export function planClozeNote(
     text: data.text,
     back: data.back,
     tags: data.tags,
+    ...(data.imageId ? { imageId: data.imageId } : {}),
   }))
 }
 
@@ -171,8 +172,9 @@ export function planCardDeletion(doomed: Card[], cards: Card[], notes: ReadonlyS
     }
     const masks = siblings[0].masks ?? []
     const live = new Set(siblings.map((c) => c.maskId))
-    const kept = masks.filter((m) => live.has(groupKey(m)) || live.has(m.id))
-    if (!kept.length || kept.length === masks.length) continue
+    // Cover boxes belong to no card: they stay while the image has cards.
+    const kept = masks.filter((m) => m.cover || live.has(groupKey(m)) || live.has(m.id))
+    if (kept.every((m) => m.cover) || kept.length === masks.length) continue
     if (notes.has(noteId)) plan.notes.push({ id: noteId, masks: kept })
     else plan.cardMasks.push(...siblings.map((c) => ({ id: c.id, maskId: c.maskId!, masks: kept })))
   }

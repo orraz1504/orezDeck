@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react'
+import { deleteField } from 'firebase/firestore'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { CardFace, ProblemPrompt, ProblemSteps } from '../components/CardFace'
+import { CardFace, ProblemPrompt, ProblemSteps, type AnswerImagePreview } from '../components/CardFace'
 import { Icon } from '../components/Icon'
 import { RichField } from '../components/RichField'
 import { Button, Field, IconButton, Spinner, Segmented, TagInput, useToast } from '../components/ui'
-import { addCards, applyNotePlan, deleteCards, newId, updateCard, useCards, useDeck, useDecks } from '../data/store'
+import { addCards, applyDeletion, applyNotePlan, deleteImages, newId, saveImage, updateCard, useCards, useDeck, useDecks, useImage } from '../data/store'
+import { ALLOWED_IMAGE_TYPES, compressImageSet, type CompressedSet } from '../lib/image'
 import { clozeIndices, wrapCloze } from '../lib/cloze'
 import { goBack, returnPath } from '../lib/nav'
-import { changesContent, planClozeNote, resetLeechOnEdit } from '../lib/notes'
+import { changesContent, planCardDeletion, planClozeNote, resetLeechOnEdit } from '../lib/notes'
 import { CARD_TYPE_LABEL, type Card, type CardType, type ProblemVariant } from '../lib/types'
 
 const TYPES: CardType[] = ['basic', 'cloze', 'image', 'problem']
@@ -45,6 +47,45 @@ function CardEditor() {
   const [previewVariant, setPreviewVariant] = useState(0)
   const [busy, setBusy] = useState(false)
 
+  /* ── Picture on the answer side (basic / cloze): the stored one, a newly picked one, or removed ── */
+  const [picked, setPicked] = useState<CompressedSet | null>(null)
+  const [pictureRemoved, setPictureRemoved] = useState(false)
+  const [pictureBusy, setPictureBusy] = useState(false)
+  const [pictureError, setPictureError] = useState<string | null>(null)
+  const pictureRef = useRef<HTMLInputElement>(null)
+  const storedPicture = useImage(existing?.imageId)
+  const hasPicture = !!picked || (!!existing?.imageId && !pictureRemoved)
+  const pickPicture = async (file: Blob | null | undefined) => {
+    if (!file) return
+    setPictureBusy(true)
+    setPictureError(null)
+    try {
+      setPicked(await compressImageSet(file))
+      setPictureRemoved(false)
+    } catch (e) {
+      setPictureError(e instanceof Error ? e.message : 'לא הצלחתי לקרוא את התמונה')
+    } finally {
+      setPictureBusy(false)
+    }
+  }
+  const removePicture = () => {
+    setPicked(null)
+    setPictureRemoved(true)
+  }
+  // Ctrl+V of an image (not text) attaches it as the answer picture.
+  const takesPicture = type === 'basic' || type === 'cloze'
+  useEffect(() => {
+    if (!takesPicture) return
+    const onPaste = (e: ClipboardEvent) => {
+      const item = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'))
+      if (!item) return
+      e.preventDefault()
+      void pickPicture(item.getAsFile())
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  })
+
   const allTags = useMemo(() => [...new Set(cards.flatMap((c) => c.tags))], [cards])
   const clozeNums = clozeIndices(text)
 
@@ -56,29 +97,41 @@ function CardEditor() {
     .filter((v) => v.front)
 
   const valid =
-    type === 'basic' ? !!front.trim() && !!back.trim() : type === 'cloze' ? clozeNums.length > 0 : type === 'problem' ? cleanVariants.length > 0 : false
+    type === 'basic' ? !!front.trim() && (!!back.trim() || hasPicture) : type === 'cloze' ? clozeNums.length > 0 : type === 'problem' ? cleanVariants.length > 0 : false
 
   const save = async (addAnother: boolean) => {
     if (!valid) return
     setBusy(true)
     const dest = isNew ? targetDeck : deckId
+    // The answer picture: a newly picked one is uploaded; one that was replaced or removed is
+    // deleted afterwards (unless another card still uses it).
+    const oldPicture = existing?.imageId
+    const picture = !takesPicture ? undefined : picked ? saveImage(picked.image, picked.hires) : pictureRemoved ? undefined : oldPicture
+    const dropPicture = !!oldPicture && picture !== oldPicture
     try {
       if (type === 'cloze') {
         const noteId = existing?.noteId ?? (existing ? existing.id : newId())
         const siblings = existing ? cards.filter((c) => (existing.noteId ? c.noteId === existing.noteId : c.id === existing.id)) : []
-        await applyNotePlan(dest, resetLeechOnEdit(planClozeNote(siblings, noteId, { text: text.trim(), back: back.trim(), tags }), siblings))
+        const plan = resetLeechOnEdit(planClozeNote(siblings, noteId, { text: text.trim(), back: back.trim(), tags, imageId: picture }), siblings)
+        if (!picture && dropPicture) plan.update = plan.update.map((u) => ({ ...u, patch: { ...u.patch, imageId: deleteField() as unknown as string } }))
+        await applyNotePlan(dest, plan)
       } else {
         const data: Partial<Card> =
           type === 'basic'
-            ? { type, front: front.trim(), back: back.trim(), tags }
+            ? { type, front: front.trim(), back: back.trim(), tags, ...(picture ? { imageId: picture } : {}) }
             : { type, front: front.trim() || group.trim() || cleanVariants[0].front.slice(0, 80), group: group.trim() || undefined, variants: cleanVariants, tags }
-        if (existing) await updateCard(deckId, existing.id, changesContent(existing, data) ? { ...data, lapsesSinceEdit: 0 } : data)
-        else await addCards(dest, [data as Card])
+        if (existing) {
+          const patch = changesContent(existing, data) || dropPicture ? { ...data, lapsesSinceEdit: 0 } : data
+          await updateCard(deckId, existing.id, !picture && oldPicture ? { ...patch, imageId: deleteField() as unknown as string } : patch)
+        } else await addCards(dest, [data as Card])
       }
+      if (dropPicture && !cards.some((c) => c.imageId === oldPicture && c.noteId !== existing?.noteId && c.id !== existing?.id)) deleteImages([oldPicture])
       if (addAnother) {
         setFront('')
         setBack('')
         setText('')
+        setPicked(null)
+        setPictureRemoved(false)
         setVariants([emptyVariant()])
         showToast('הכרטיס נשמר')
         window.scrollTo({ top: 0 })
@@ -97,7 +150,8 @@ function CardEditor() {
     const siblings = existing.noteId ? cards.filter((c) => c.noteId === existing.noteId) : [existing]
     const msg = siblings.length > 1 ? `למחוק את הטקסט ואת כל ${siblings.length} כרטיסי ההשלמה שלו?` : 'למחוק את הכרטיס?'
     if (!confirm(msg)) return
-    await deleteCards(deckId, siblings.map((c) => c.id))
+    // Also deletes the answer picture, once no other card uses it.
+    await applyDeletion(deckId, planCardDeletion(siblings, cards, new Set()))
     navigate(`/deck/${deckId}`, { replace: true })
   }
 
@@ -110,6 +164,7 @@ function CardEditor() {
     back,
     text,
     clozeIndex: clozeNums[0] ?? 1,
+    imageId: existing?.imageId,
     tags,
     group,
     variants,
@@ -121,6 +176,7 @@ function CardEditor() {
     lastRating: null,
   }
   const pv = variants[Math.min(previewVariant, variants.length - 1)]
+  const previewPicture: AnswerImagePreview | undefined = picked ? { src: picked.image.data, width: picked.image.width, height: picked.image.height } : pictureRemoved ? null : undefined
 
   const pvIndex = Math.min(previewVariant, variants.length - 1)
   const preview = (
@@ -148,7 +204,7 @@ function CardEditor() {
               </div>
             )
           ) : (
-            <CardFace card={previewCard} revealed />
+            <CardFace card={previewCard} revealed answerImage={previewPicture} />
           )}
         </div>
       </div>
@@ -301,6 +357,62 @@ function CardEditor() {
             + וריאציה
           </Button>
         </>
+      )}
+
+      {takesPicture && (
+        <Field label="תמונה בצד התשובה (לא חובה)" hint={hasPicture ? undefined : 'אפשר גם להדביק'}>
+          <input
+            ref={pictureRef}
+            type="file"
+            accept={ALLOWED_IMAGE_TYPES.join(',')}
+            hidden
+            onChange={(e) => {
+              void pickPicture(e.target.files?.[0])
+              e.target.value = ''
+            }}
+          />
+          {hasPicture ? (
+            <div className="row answer-pick" style={{ gap: 10 }}>
+              <img src={picked?.image.data ?? storedPicture.src ?? undefined} alt="" className="answer-pick__thumb" />
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <Button size="sm" icon="image" onClick={() => pictureRef.current?.click()} disabled={pictureBusy}>
+                  החלפה
+                </Button>
+                <Button size="sm" variant="ghost" icon="trash" onClick={removePicture} style={{ color: 'var(--again)' }}>
+                  הסרה
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <Button size="sm" icon="image" onClick={() => pictureRef.current?.click()} disabled={pictureBusy}>
+                {pictureBusy ? 'מכווץ…' : 'הוספת תמונה'}
+              </Button>
+              {typeof navigator !== 'undefined' && !!navigator.clipboard && 'read' in navigator.clipboard && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="paste"
+                  disabled={pictureBusy}
+                  onClick={async () => {
+                    try {
+                      for (const item of await navigator.clipboard.read()) {
+                        const t = item.types.find((x) => x.startsWith('image/'))
+                        if (t) return void pickPicture(await item.getType(t))
+                      }
+                      setPictureError('אין תמונה בלוח.')
+                    } catch {
+                      setPictureError('הדפדפן לא איפשר לקרוא מהלוח.')
+                    }
+                  }}
+                >
+                  הדבקה
+                </Button>
+              )}
+            </div>
+          )}
+          {pictureError && <div style={{ color: 'var(--again)', fontSize: 13.5 }}>{pictureError}</div>}
+        </Field>
       )}
 
       <Field label="תגיות">

@@ -296,7 +296,7 @@ export function OcclusionCanvas({ src, width, height, masks, selectedId, onSelec
                 style={{ left: `${m.x * 100}%`, top: `${m.y * 100}%`, width: `${m.w * 100}%`, height: `${m.h * 100}%` }}
                 onPointerDown={(e) => startMove(e, m)}
               >
-                <span className="occ-rect__num">{numberOf ? numberOf(m, i) : i + 1}</span>
+                <span className="occ-rect__num">{numberOf ? numberOf(m, i) || '' : i + 1}</span>
               </div>
             )
           })}

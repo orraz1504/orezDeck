@@ -80,3 +80,22 @@ describe('image card face', () => {
     expect(html(c, true, study({ attempt: { typed: 'aort' } }))).toContain('כמעט')
   })
 })
+
+describe('"hide only" boxes and answer pictures', () => {
+  it('a cover box stays covered on both sides, even in hide-one mode', () => {
+    const c = card({ maskId: 'a', masks: [box('a'), box('x', { cover: true }), box('b')], occlusionMode: 'hideOne' })
+    expect(count(html(c), 'other')).toBe(1)
+    expect(count(html(c, true), 'other')).toBe(1)
+  })
+
+  it('a basic card shows its picture on the answer side only', () => {
+    const c = card({ type: 'basic', front: 'מה זה?', back: 'לב', imageId: 'pic' })
+    expect(html(c)).not.toContain('answer-img')
+    expect(html(c, true)).toContain('answer-img')
+  })
+
+  it('a cloze card shows its picture on the answer side', () => {
+    const c = card({ type: 'cloze', text: 'ה-{{c1::לב}} שואב דם', clozeIndex: 1, imageId: 'pic' })
+    expect(html(c, true)).toContain('answer-img')
+  })
+})

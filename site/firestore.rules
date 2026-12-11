@@ -53,7 +53,7 @@ service cloud.firestore {
     // mask across its cards. The count is checked on the whole list (max 100, = MAX_MASKS in
     // src/lib/types.ts). All of this runs only when masks change, not on every rating.
     function validMask(m) {
-      return m.keys().hasOnly(['id', 'x', 'y', 'w', 'h', 'label', 'source', 'hint', 'note', 'group'])
+      return m.keys().hasOnly(['id', 'x', 'y', 'w', 'h', 'label', 'source', 'hint', 'note', 'group', 'cover'])
         && m.keys().hasAll(['id', 'x', 'y', 'w', 'h'])
         && m.x is number && m.x >= 0 && m.x <= 1
         && m.y is number && m.y >= 0 && m.y <= 1
@@ -61,7 +61,8 @@ service cloud.firestore {
         && m.h is number && m.h >= 0 && m.h <= 1
         && (!('label' in m) || str(m.label, 200))
         && (!('source' in m) || m.source in ['ocr', 'claude', 'manual'])
-        && optStr(m, 'hint', 60) && optStr(m, 'note', 2000) && optStr(m, 'group', 40);
+        && optStr(m, 'hint', 60) && optStr(m, 'note', 2000) && optStr(m, 'group', 40)
+        && (!('cover' in m) || m.cover is bool);
     }
 
     function validMasks(d) {

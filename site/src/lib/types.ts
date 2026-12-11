@@ -53,6 +53,8 @@ export interface Mask {
   note?: string
   /** Boxes with the same group are asked together, as one card. */
   group?: string
+  /** Only hides text (irrelevant, or giving the answer away): always covered, never asked. */
+  cover?: boolean
 }
 
 /** Limits shared with firestore.rules (validMasks / validMask) and the backup validator. */

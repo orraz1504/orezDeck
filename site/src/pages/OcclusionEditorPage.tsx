@@ -24,8 +24,8 @@ import { goBack, returnPath } from '../lib/nav'
 /** A group left with one box is no group. */
 function soloGroups(masks: Mask[]): Mask[] {
   const count = new Map<string, number>()
-  for (const m of masks) if (m.group) count.set(m.group, (count.get(m.group) ?? 0) + 1)
-  return masks.map((m) => (m.group && count.get(m.group)! < 2 ? { ...m, group: undefined } : m))
+  for (const m of masks) if (m.group && !m.cover) count.set(m.group, (count.get(m.group) ?? 0) + 1)
+  return masks.map((m) => (m.group && (m.cover || count.get(m.group)! < 2) ? { ...m, group: undefined } : m))
 }
 
 /** Waits for the deck and its cards so the form can initialise from the stored card. */
@@ -122,10 +122,16 @@ function OcclusionEditor() {
       const from = ms.find((m) => m.id === fromId)
       if (!from) return ms
       const group = from.group ?? 'g' + newId().slice(0, 6)
-      return soloGroups(ms.map((m) => (m.id === fromId || m.id === toId ? { ...m, group } : m)))
+      return soloGroups(ms.map((m) => (m.id === fromId || m.id === toId ? { ...m, group, cover: undefined } : m)))
     })
     setGroupFrom(null)
     setSelected(toId)
+  }
+  /** "Hide only": the box stays covered on every card of the image and gets no card itself. */
+  const toggleCover = (id: string) => {
+    checkpoint()
+    setGroupFrom(null)
+    setMasks((ms) => soloGroups(ms.map((m) => (m.id === id ? { ...m, cover: m.cover ? undefined : true, group: undefined } : m))))
   }
   const leaveGroup = (id: string) => {
     checkpoint()
@@ -318,7 +324,7 @@ function OcclusionEditor() {
   // Labels are required only when the answer side shows the typed text.
   const needsLabels = revealStyle === 'label'
   const tooMany = masks.length > MAX_MASKS
-  const valid = hasImage && masks.length > 0 && !tooMany && (!needsLabels || unlabeled === 0)
+  const valid = hasImage && targets.length > 0 && !tooMany && (!needsLabels || unlabeled === 0)
   const cardCount = targets.length + (locate ? targets.filter((t) => t.label).length : 0)
 
   const save = async () => {
@@ -341,7 +347,8 @@ function OcclusionEditor() {
             const note = clean(m.note, MAX_MASK_NOTE)
             if (hint) out.hint = hint
             if (note) out.note = note
-            if (m.group) out.group = m.group
+            if (m.cover) out.cover = true
+            else if (m.group) out.group = m.group
             return out
           }),
           occlusionMode: mode,
@@ -369,7 +376,7 @@ function OcclusionEditor() {
     navigate(`/deck/${deckId}`, { replace: true })
   }
 
-  const createLabel = masks.length ? `${isNew ? 'צור' : 'שמור'} ${cardCount} כרטיסים` : 'סמנו מלבנים'
+  const createLabel = targets.length ? `${isNew ? 'צור' : 'שמור'} ${cardCount} כרטיסים` : 'סמנו מלבנים'
   const saveLabel = needsLabels && unlabeled > 0 ? `חסרות תוויות ל-${unlabeled} מלבנים` : createLabel
 
   const fileInput = (
@@ -395,7 +402,7 @@ function OcclusionEditor() {
       onSelect={select}
       onChange={setMasks}
       numberOf={(m) => targetNo.get(m.id) ?? 0}
-      rectClass={(m) => [m.group ? 'occ-rect--group' : '', m.id === groupFrom ? 'occ-rect--pick' : ''].join(' ')}
+      rectClass={(m) => [m.cover ? 'occ-rect--cover' : m.group ? 'occ-rect--group' : '', m.id === groupFrom ? 'occ-rect--pick' : ''].join(' ')}
       tool={desktop ? 'draw' : tool}
       onGestureStart={checkpoint}
       maxMasks={MAX_MASKS}
@@ -462,7 +469,7 @@ function OcclusionEditor() {
           style={{ padding: '7px 10px', gap: 10, background: m.id === selected ? 'var(--accent-soft)' : undefined }}
           onClick={() => select(m.id)}
         >
-          <span className="occ-num">{targetNo.get(m.id) ?? i + 1}</span>
+          <span className={`occ-num ${m.cover ? 'occ-num--cover' : ''}`}>{m.cover ? '—' : (targetNo.get(m.id) ?? i + 1)}</span>
           <input
             className="input"
             data-mask={m.id}
@@ -472,63 +479,84 @@ function OcclusionEditor() {
             style={{ minHeight: 44, border: 'none', background: 'transparent', padding: '0 4px', fontSize: 16 }}
             value={m.label}
             maxLength={MAX_LABEL}
-            placeholder={needsLabels ? (m.group ? 'תווית (אחת לקבוצה מספיקה)' : 'מה מוסתר כאן?') : 'תווית (לא חובה)'}
+            placeholder={m.cover ? 'רק מסתיר, בלי שאלה' : needsLabels ? (m.group ? 'תווית (אחת לקבוצה מספיקה)' : 'מה מוסתר כאן?') : 'תווית (לא חובה)'}
             onFocus={() => setSelected(m.id)}
             onBlur={endLabel}
             onChange={(e) => setLabel(m.id, e.target.value)}
           />
-          {m.group && <span className="occ-group-tag">קבוצה</span>}
+          {m.cover ? <span className="occ-group-tag">הסתרה</span> : m.group && <span className="occ-group-tag">קבוצה</span>}
           <IconButton icon="close" label="מחיקת מלבן" onClick={() => removeMask(m.id)} />
         </div>
       ))}
     </div>
   )
 
-  /** Extras of the selected box (hint, note, group), folded away until asked for. */
+  /** The selected box: quick actions (one question for several boxes, hide only), then its extras folded away. */
   const details = selectedMask && (
-    <details className="occ-fold" key={selectedMask.id}>
-      <summary>
-        עוד למלבן <span className="num">{targetNo.get(selectedMask.id)}</span>: רמז, הערה, קיבוץ
-      </summary>
-      <div className="stack" style={{ gap: 10, paddingTop: 10 }}>
-        <Field label="רמז במלבן">
-          <input
-            className="input"
-            dir="auto"
-            enterKeyHint="done"
-            autoComplete="off"
-            maxLength={MAX_HINT}
-            placeholder="למשל: שריר, עצב, עורק"
-            value={selectedMask.hint ?? ''}
-            onBlur={endLabel}
-            onChange={(e) => setDetail(selectedMask.id, { hint: e.target.value })}
-          />
-        </Field>
-        <Field label="הערה בצד התשובה">
-          <textarea
-            className="input"
-            dir="auto"
-            rows={2}
-            maxLength={MAX_MASK_NOTE}
-            placeholder="תפקיד, עצבוב, דרך לזכור…"
-            value={selectedMask.note ?? ''}
-            onBlur={endLabel}
-            onChange={(e) => setDetail(selectedMask.id, { note: e.target.value })}
-          />
-        </Field>
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <Button size="sm" variant={groupFrom ? 'primary' : 'secondary'} onClick={() => setGroupFrom(groupFrom ? null : selectedMask.id)} disabled={masks.length < 2}>
-            {groupFrom ? 'ביטול קיבוץ' : 'קיבוץ עם מלבן אחר'}
+    <div className="stack" style={{ gap: 8 }} key={selectedMask.id}>
+      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <Button
+          size="sm"
+          variant={groupFrom ? 'primary' : 'secondary'}
+          onClick={() => setGroupFrom(groupFrom ? null : selectedMask.id)}
+          disabled={masks.length < 2}
+        >
+          {groupFrom ? 'ביטול' : selectedMask.group ? 'הוספת מלבן לשאלה' : 'שאלה אחת לכמה מלבנים'}
+        </Button>
+        {selectedMask.group && (
+          <Button size="sm" variant="ghost" onClick={() => leaveGroup(selectedMask.id)}>
+            הפרדה לשאלה נפרדת
           </Button>
-          {selectedMask.group && (
-            <Button size="sm" variant="ghost" onClick={() => leaveGroup(selectedMask.id)}>
-              הוצאה מהקבוצה
-            </Button>
-          )}
-        </div>
-        {groupFrom && <div className="faint" style={{ fontSize: 13 }}>הקישו על מלבן נוסף כדי לשאול על שניהם בכרטיס אחד (למשל אותו מבנה בשני צדדים).</div>}
+        )}
+        <Button size="sm" variant={selectedMask.cover ? 'primary' : 'secondary'} aria-pressed={!!selectedMask.cover} onClick={() => toggleCover(selectedMask.id)}>
+          {selectedMask.cover ? '✓ רק הסתרה' : 'רק הסתרה, בלי שאלה'}
+        </Button>
       </div>
-    </details>
+      {groupFrom && (
+        <div className="faint" style={{ fontSize: 13 }}>
+          הקישו על מלבן נוסף: שניהם יוסתרו וייחשפו יחד, בכרטיס אחד (למשל תווית שנחתכה לשתי שורות, או אותו מבנה בשני צדדים).
+        </div>
+      )}
+      {selectedMask.cover && (
+        <div className="faint" style={{ fontSize: 13 }}>
+          המלבן מסתיר טקסט שלא שואלים עליו (או שמסגיר את התשובה). הוא מוסתר בכל הכרטיסים של התמונה.
+        </div>
+      )}
+      {!selectedMask.cover && (
+        <details className="occ-fold">
+          <summary>
+            רמז והערה למלבן <span className="num">{targetNo.get(selectedMask.id)}</span>
+          </summary>
+          <div className="stack" style={{ gap: 10, paddingTop: 10 }}>
+            <Field label="רמז במלבן">
+              <input
+                className="input"
+                dir="auto"
+                enterKeyHint="done"
+                autoComplete="off"
+                maxLength={MAX_HINT}
+                placeholder="למשל: שריר, עצב, עורק"
+                value={selectedMask.hint ?? ''}
+                onBlur={endLabel}
+                onChange={(e) => setDetail(selectedMask.id, { hint: e.target.value })}
+              />
+            </Field>
+            <Field label="הערה בצד התשובה">
+              <textarea
+                className="input"
+                dir="auto"
+                rows={2}
+                maxLength={MAX_MASK_NOTE}
+                placeholder="תפקיד, עצבוב, דרך לזכור…"
+                value={selectedMask.note ?? ''}
+                onBlur={endLabel}
+                onChange={(e) => setDetail(selectedMask.id, { note: e.target.value })}
+              />
+            </Field>
+          </div>
+        </details>
+      )}
+    </div>
   )
 
   /** Everything that rarely changes, folded into one section. */
@@ -627,7 +655,7 @@ function OcclusionEditor() {
             {imageActions}
             {selectedMask && (
               <div className="occ-inline-label">
-                <span className="occ-num">{targetNo.get(selectedMask.id)}</span>
+                <span className={`occ-num ${selectedMask.cover ? 'occ-num--cover' : ''}`}>{selectedMask.cover ? '—' : targetNo.get(selectedMask.id)}</span>
                 <input
                   className="input"
                   dir="auto"
@@ -635,7 +663,7 @@ function OcclusionEditor() {
                   autoComplete="off"
                   value={selectedMask.label}
                   maxLength={MAX_LABEL}
-                  placeholder={needsLabels ? 'מה מוסתר כאן?' : 'תווית (לא חובה)'}
+                  placeholder={selectedMask.cover ? 'רק מסתיר, בלי שאלה' : needsLabels ? 'מה מוסתר כאן?' : 'תווית (לא חובה)'}
                   onBlur={endLabel}
                   onChange={(e) => setLabel(selectedMask.id, e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget.blur(), setSelected(null))}

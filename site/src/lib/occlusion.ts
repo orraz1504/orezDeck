@@ -36,10 +36,11 @@ export function targetLabel(masks: Mask[]): string {
   return seen.join(' / ')
 }
 
-/** The targets of an image, in the order their first box appears. */
+/** The targets of an image, in the order their first box appears ("cover" boxes are never asked). */
 export function targetsOf(masks: Mask[]): Target[] {
   const byKey = new Map<string, Mask[]>()
   for (const m of masks) {
+    if (m.cover) continue
     const k = groupKey(m)
     const list = byKey.get(k)
     if (list) list.push(m)
@@ -51,8 +52,8 @@ export function targetsOf(masks: Mask[]): Target[] {
 /** The boxes a card with this key hides (a box id that later joined a group still finds its box). */
 export function targetMasks(masks: Mask[] | undefined, key: string | undefined): Mask[] {
   if (!masks || !key) return []
-  const hit = masks.filter((m) => groupKey(m) === key)
-  return hit.length ? hit : masks.filter((m) => m.id === key)
+  const hit = masks.filter((m) => !m.cover && groupKey(m) === key)
+  return hit.length ? hit : masks.filter((m) => !m.cover && m.id === key)
 }
 
 /** 1-based number of a target among the image's targets (0 = not found). */

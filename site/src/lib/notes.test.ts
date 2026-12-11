@@ -238,3 +238,39 @@ describe('repairing an image left half-moved to its note doc', () => {
     expect(plan.note?.id).toBe('n')
   })
 })
+
+describe('"hide only" boxes', () => {
+  const boxes: Mask[] = [
+    { id: 'a', x: 0, y: 0, w: 0.1, h: 0.1, label: 'A' },
+    { id: 'x', x: 0.2, y: 0, w: 0.1, h: 0.1, label: '', cover: true },
+    { id: 'b', x: 0.4, y: 0, w: 0.1, h: 0.1, label: 'B' },
+  ]
+  const data: ImageNoteData = { imageId: 'img', masks: boxes, occlusionMode: 'hideAll', revealStyle: 'label', prompt: '', tags: [] }
+
+  it('get no card of their own', () => {
+    expect(planOcclusionNote([], 'n', data).create.map((c) => c.maskId)).toEqual(['a', 'b'])
+  })
+
+  it('making a box "hide only" removes its card', () => {
+    const cards = [card({ id: 'ca', type: 'image', noteId: 'n', maskId: 'a', masks: boxes }), card({ id: 'cx', type: 'image', noteId: 'n', maskId: 'x', masks: boxes })]
+    expect(planOcclusionNote(cards, 'n', data).remove).toEqual(['cx'])
+  })
+
+  it('stay on the image when a card is deleted', () => {
+    const cards = ['a', 'b'].map((k) => card({ id: 'c' + k, type: 'image', noteId: 'n', imageId: 'img', maskId: k, masks: boxes }))
+    const plan = planCardDeletion([cards[1]], cards, new Set(['n']))
+    expect(plan.notes[0].masks.map((m) => m.id)).toEqual(['a', 'x'])
+  })
+})
+
+describe('answer picture on cloze cards', () => {
+  it('every cloze card of the text carries the picture', () => {
+    const plan = planClozeNote([], 'n', { text: '{{c1::a}} {{c2::b}}', back: '', tags: [], imageId: 'pic' })
+    expect(plan.create.every((c) => c.imageId === 'pic')).toBe(true)
+  })
+
+  it('deleting a basic card with a picture deletes the picture', () => {
+    const c = card({ id: 'b1', imageId: 'pic' })
+    expect(planCardDeletion([c], [c], new Set()).images).toEqual(['pic'])
+  })
+})

@@ -1996,3 +1996,48 @@ math-field.math-editor__field {
 .occ-fold[open] > summary::before {
   transform: rotate(-90deg);
 }
+
+/* "Hide only" boxes: covered on every card, never asked */
+.occ-rect--cover {
+  border-style: dotted;
+  border-color: var(--ink3);
+  background: repeating-linear-gradient(135deg, color-mix(in oklch, var(--mask) 85%, transparent) 0 6px, color-mix(in oklch, var(--mask-edge) 85%, transparent) 6px 12px);
+}
+
+.occ-num--cover {
+  background: var(--surface2);
+  color: var(--ink3);
+}
+
+/* Picture on the answer side of a basic / cloze card */
+.answer-img {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface2);
+  align-self: center;
+  max-width: 100%;
+}
+
+.answer-img img {
+  display: block;
+  max-width: 100%;
+  max-height: min(55dvh, 520px);
+  width: auto;
+  height: auto;
+  margin: 0 auto;
+}
+
+.answer-img__loading {
+  width: min(100%, 420px);
+}
+
+/* Card editor: the picked answer picture */
+.answer-pick__thumb {
+  width: 96px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface2);
+}

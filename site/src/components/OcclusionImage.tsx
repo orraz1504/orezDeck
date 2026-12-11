@@ -123,7 +123,7 @@ export function OcclusionImage({
             </div>
           )
         }
-        const hidden = !(revealed && showAll) && (locate || mode === 'hideAll' || covered?.has(m.id))
+        const hidden = !(revealed && showAll) && (m.cover || locate || mode === 'hideAll' || covered?.has(m.id))
         if (hidden) return <div key={m.id} className="occ-mask occ-mask--other" style={box(m)} />
         // Other structures stay visible. Without a real image we draw their labels so the
         // placeholder still reads like a diagram.
