@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react'
 import { useImage } from '../data/store'
+import { plainBidi } from '../lib/bidi'
 import { answerFit, questionFit } from '../lib/fit'
 import type { Card, ProblemVariant } from '../lib/types'
 import { Icon } from './Icon'
@@ -16,6 +17,16 @@ function fitVars(q: string | undefined, a: string | undefined): CSSProperties {
 
 function TagLine({ tags }: { tags: string[] }) {
   return <span dir="auto">{tags.join(' · ')}</span>
+}
+
+/** A short plain-text line (title, prompt): direction from the whole text, arrows mirrored in Hebrew. */
+function PlainLine({ text, className }: { text: string; className?: string }) {
+  const b = plainBidi(text)
+  return (
+    <span className={className} dir={b.dir ?? 'auto'}>
+      {b.text}
+    </span>
+  )
 }
 
 /** One side of a basic / cloze / image card, as shown in the study screen and editor preview. */
@@ -85,7 +96,7 @@ function ImageFace({ card, revealed }: { card: Card; revealed: boolean }) {
   return (
     <div className="study-card study-card--tight">
       <div className="study-card__head" style={{ padding: '0 4px' }}>
-        <span dir="auto">{card.prompt || 'מה המבנה המסומן?'}</span>
+        <PlainLine text={card.prompt || 'מה המבנה המסומן?'} />
         <span style={{ color: 'var(--hard)' }}>{MODE_LABEL[mode]}</span>
       </div>
       <div className="occ-zoomable occ-fit" style={{ '--aspect': aspect } as CSSProperties}>
@@ -151,8 +162,8 @@ export function ProblemSteps({ variant, shown }: { variant: ProblemVariant; show
             <span className="step__n">{i + 1}</span>
             <div className="step__body">
               {s.title && (
-                <div className="step__title" dir="auto">
-                  {s.title}
+                <div className="step__title" dir={plainBidi(s.title).dir ?? 'auto'}>
+                  {plainBidi(s.title).text}
                 </div>
               )}
               <RichText className="step__text" text={s.body} />

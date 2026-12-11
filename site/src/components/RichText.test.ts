@@ -29,3 +29,48 @@ describe('RichText — math runs in RTL text', () => {
     expect(runs(html('$x =$ {{c1::מהירות}}'))).toBe(0)
   })
 })
+
+describe('RichText — direction and arrows', () => {
+  it('lays out a Hebrew sentence that starts with English as RTL', () => {
+    expect(html('DNA הוא החומר התורשתי')).toContain('<p dir="rtl">')
+  })
+
+  it('lays out English text as LTR', () => {
+    expect(html('The powerhouse of the cell')).toContain('<p dir="ltr">')
+  })
+
+  it('mirrors arrows in a Hebrew chain, including inside a revealed cloze', () => {
+    const h = html('גליקוליזה → {{c1::פירובט → אצטיל}} → מעגל קרבס', { active: 1, revealed: true })
+    expect(h).not.toContain('→')
+    expect(h.match(/←/g)?.length).toBe(3)
+  })
+
+  it('mirrors arrows around a hidden cloze', () => {
+    const h = html('{{c1::גליקוליזה}} → פירובט → {{c2::מעגל קרבס}}', { active: 2, revealed: false })
+    expect(h).not.toContain('→')
+    expect(h).toContain('cloze--blank')
+  })
+
+  it('keeps arrows between formulas in one LTR run, unflipped', () => {
+    const h = html('התגובה: $A$ → $B$')
+    expect(runs(h)).toBe(1)
+    expect(h).toContain('→')
+  })
+
+  it('keeps an English chain after a colon LTR', () => {
+    expect(html('הזרימה: DNA → RNA').replace(/[\u200E\u200F]/g, '')).toContain('DNA → RNA')
+  })
+
+  it('lays out a hidden-cloze chain the same way on both sides', () => {
+    const text = 'DNA → RNA → {{c1::חלבון}}'
+    expect(html(text, { active: 1, revealed: false })).not.toContain('→')
+    expect(html(text, { active: 1, revealed: true })).not.toContain('→')
+  })
+
+  it('gives each list item its own direction', () => {
+    const h = html('- ATP נוצר במיטוכונדריה\n- Krebs cycle')
+    expect(h).toContain('<ul dir="rtl">')
+    expect(h).toContain('<li dir="rtl">')
+    expect(h).toContain('<li dir="ltr">')
+  })
+})

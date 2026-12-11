@@ -4,10 +4,12 @@
  * Supports: paragraphs, line breaks, - / 1. lists, | tables |, **bold**,
  * *italic*, `code`, $inline$ and $$display$$ math, and cloze deletions.
  * Formulas are wrapped in an LTR-isolated span so they never get reordered by
- * the surrounding RTL text. Every text block gets dir="auto" because content
- * mixes Hebrew and English.
+ * the surrounding RTL text. Each text block gets its direction from guessDir()
+ * (not dir="auto", which goes by the first letter only), and arrows are mirrored
+ * where they run right-to-left (see lib/bidi).
  */
 import { Fragment, memo, type ReactNode } from 'react'
+import { applyEdits, ARROW_CHARS, arrowEdits, guessDir, ISOLATE, plainBidi, type BidiEdit, type Dir } from '../lib/bidi'
 import { replaceClozes } from '../lib/cloze'
 // KaTeX loads lazily (with mhchem for \ce{H2O}, \pu{12 mL}); see katexLoader.
 import { getKatex, useKatexReady } from '../lib/katexLoader'
@@ -134,7 +136,7 @@ function Math({ tex, display }: { tex: string; display: boolean }) {
  * still split them, so a list like "a = 1, b = 2" keeps the line's RTL order.
  */
 const MATH_PIECE = `(?:${P_INLINE}\\d+${P_INLINE}|${P_CLOZE}\\d+${P_CLOZE})`
-const MATH_RUN = new RegExp(`${MATH_PIECE}(?:[ \\t=+\\-−×·*/<>≤≥≈≠^]*${MATH_PIECE})+`, 'g')
+const MATH_RUN = new RegExp(`${MATH_PIECE}(?:[ \\t=+\\-−×·*/<>≤≥≈≠^${ARROW_CHARS}]*${MATH_PIECE})+`, 'g')
 const MATH_ONLY = new RegExp(`^\\s*(?:${P_INLINE}\\d+${P_INLINE}\\s*)+$`)
 const CLOZE_TOKEN = new RegExp(`${P_CLOZE}(\\d+)${P_CLOZE}`, 'g')
 
@@ -164,9 +166,10 @@ function inline(text: string, ctx: Ctx, keyBase: string, grouped = false): React
     } else if (ch === P_CLOZE) {
       const c = ctx.clozes[Number(tok.slice(1, -1))]
       if (c.state === 'hidden') {
+        const hint = c.hint ? plainBidi(c.hint) : undefined
         out.push(
-          <span key={key} className="cloze cloze--blank">
-            {c.hint ? `[ ${c.hint} ]` : '[ … ]'}
+          <span key={key} className="cloze cloze--blank" dir={hint?.dir ?? 'auto'}>
+            {hint ? `[ ${hint.text} ]` : '[ … ]'}
           </span>,
         )
       } else if (c.state === 'revealed') {
@@ -199,6 +202,92 @@ function inline(text: string, ctx: Ctx, keyBase: string, grouped = false): React
   return out
 }
 
+/* ─────────── Direction and arrows ─────────── */
+
+const ANY_TOKEN = new RegExp(
+  `${P_INLINE}\\d+${P_INLINE}|${P_DISPLAY}\\d+${P_DISPLAY}|${P_CLOZE}\\d+${P_CLOZE}|${P_RUN}\\d+${P_RUN}|${P_DOLLAR}`,
+  'g',
+)
+
+/**
+ * The line as plain text, for bidi analysis. Formulas become ISOLATE (neutral, like the
+ * isolated spans they render as). A hidden cloze contributes its letters (so the question
+ * and the answer side are laid out the same way) but no arrows or delimiters.
+ * src maps each char back to where an edit for it goes: [start, end) in the line (owner -1)
+ * or in a cloze's content (owner = cloze index); `edit` marks a plain char that can be replaced.
+ */
+interface Flat {
+  text: string
+  src: { owner: number; start: number; end: number; edit: boolean }[]
+}
+
+function flatten(s: string, ctx: Ctx, owner = -1, out: Flat = { text: '', src: [] }, hiddenAt?: Flat['src'][number]): Flat {
+  let last = 0
+  const plain = (to: number) => {
+    for (let i = last; i < to; i++) {
+      if (hiddenAt) {
+        out.text += /[\p{L}\p{Nd}]/u.test(s[i]) ? s[i] : ISOLATE
+        out.src.push(hiddenAt)
+      } else {
+        out.text += s[i]
+        out.src.push({ owner, start: i, end: i + 1, edit: true })
+      }
+    }
+  }
+  for (const m of s.matchAll(ANY_TOKEN)) {
+    plain(m.index)
+    const tok = m[0]
+    const at = hiddenAt ?? { owner, start: m.index, end: m.index + tok.length, edit: false }
+    if (tok[0] === P_CLOZE) {
+      const idx = Number(tok.slice(1, -1))
+      flatten(ctx.clozes[idx].content, ctx, idx, out, ctx.clozes[idx].state === 'hidden' ? at : hiddenAt)
+    } else {
+      out.text += tok === P_DOLLAR ? '$' : ISOLATE
+      out.src.push(at)
+    }
+    last = m.index + tok.length
+  }
+  plain(s.length)
+  return out
+}
+
+/** Applies arrowEdits() made on the flat text to the line and the cloze contents it came from. */
+function applyArrowEdits(line: string, flat: Flat, base: Dir, ctx: Ctx): string {
+  const edits = arrowEdits(flat.text, base)
+  if (!edits.length) return line
+  const byOwner = new Map<number, BidiEdit[]>()
+  for (const e of edits) {
+    const src = flat.src[e.pos]
+    if (e.side === 'replace' && !src.edit) continue
+    const list = byOwner.get(src.owner) ?? []
+    byOwner.set(src.owner, list)
+    if (e.side === 'replace') list.push({ pos: src.start, side: 'replace', text: e.text })
+    else if (e.side === 'before') list.push({ pos: src.start, side: 'before', text: e.text })
+    else list.push({ pos: src.end - 1, side: 'after', text: e.text })
+  }
+  for (const [owner, list] of byOwner) if (owner !== -1) ctx.clozes[owner].content = applyEdits(ctx.clozes[owner].content, list)
+  return applyEdits(line, byOwner.get(-1) ?? [])
+}
+
+/**
+ * Groups math runs, picks the direction for a block of lines (a paragraph, a list item,
+ * a table cell) and lays out its arrow chains (see arrowEdits). The returned lines
+ * are already grouped: render them with inline(…, grouped = true).
+ */
+function prepareLines(lines: string[], ctx: Ctx): { lines: string[]; dir: Dir | undefined } {
+  const grouped = lines.map((l) => groupMathRuns(l, ctx))
+  // Group formulas inside clozes now too, so an arrow between two of them stays inside the LTR run.
+  for (const l of grouped) {
+    for (const m of l.matchAll(CLOZE_TOKEN)) {
+      const c = ctx.clozes[Number(m[1])]
+      c.content = groupMathRuns(c.content, ctx)
+    }
+  }
+  const flats = grouped.map((l) => flatten(l, ctx))
+  const dir = guessDir(flats.map((f) => f.text).join('\n'))
+  return { lines: grouped.map((l, i) => applyArrowEdits(l, flats[i], dir ?? 'rtl', ctx)), dir }
+}
+
 /** A paragraph may contain display math; split it into text and math blocks. */
 function paragraph(lines: string[], ctx: Ctx, key: string): ReactNode[] {
   const text = lines.join('\n')
@@ -212,18 +301,34 @@ function paragraph(lines: string[], ctx: Ctx, key: string): ReactNode[] {
     }
     const trimmed = part.replace(/^\n+|\n+$/g, '')
     if (!trimmed.trim()) return
+    const { lines: prepared, dir } = prepareLines(trimmed.split('\n'), ctx)
     const withBreaks: ReactNode[] = []
-    trimmed.split('\n').forEach((ln, j) => {
+    prepared.forEach((ln, j) => {
       if (j) withBreaks.push(<br key={`${k}-br${j}`} />)
-      withBreaks.push(...inline(ln, ctx, `${k}-${j}`))
+      withBreaks.push(...inline(ln, ctx, `${k}-${j}`, true))
     })
     out.push(
-      <p key={k} dir="auto">
+      <p key={k} dir={dir}>
         {withBreaks}
       </p>,
     )
   })
   return out
+}
+
+function list(Tag: 'ul' | 'ol', items: string[], ctx: Ctx, key: string): ReactNode {
+  const prepared = items.map((it) => prepareLines([it], ctx))
+  // The list's own direction (which side the bullets are on) follows most of its items.
+  const rtl = prepared.filter((p) => p.dir !== 'ltr').length
+  return (
+    <Tag key={key} dir={rtl * 2 >= prepared.length ? 'rtl' : 'ltr'}>
+      {prepared.map((p, j) => (
+        <li key={j} dir={p.dir}>
+          {inline(p.lines[0], ctx, `${key}-${j}`, true)}
+        </li>
+      ))}
+    </Tag>
+  )
 }
 
 function blocks(s: string, ctx: Ctx): ReactNode[] {
@@ -246,24 +351,12 @@ function blocks(s: string, ctx: Ctx): ReactNode[] {
       flush()
       const items: string[] = []
       while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) items.push(lines[i++].trim().replace(/^[-*•]\s+/, ''))
-      out.push(
-        <ul key={`ul${out.length}`} dir="auto">
-          {items.map((it, j) => (
-            <li key={j}>{inline(it, ctx, `ul${out.length}-${j}`)}</li>
-          ))}
-        </ul>,
-      )
+      out.push(list('ul', items, ctx, `ul${out.length}`))
     } else if (/^\d+[.)]\s+/.test(t)) {
       flush()
       const items: string[] = []
       while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) items.push(lines[i++].trim().replace(/^\d+[.)]\s+/, ''))
-      out.push(
-        <ol key={`ol${out.length}`} dir="auto">
-          {items.map((it, j) => (
-            <li key={j}>{inline(it, ctx, `ol${out.length}-${j}`)}</li>
-          ))}
-        </ol>,
-      )
+      out.push(list('ol', items, ctx, `ol${out.length}`))
     } else if (t.startsWith('|')) {
       flush()
       const rows: string[][] = []
@@ -283,11 +376,14 @@ function blocks(s: string, ctx: Ctx): ReactNode[] {
           <tbody>
             {rows.map((r, ri) => (
               <tr key={ri}>
-                {r.map((c, ci) => (
-                  <td key={ci} dir="auto">
-                    {inline(c, ctx, `${key}-${ri}-${ci}`)}
-                  </td>
-                ))}
+                {r.map((c, ci) => {
+                  const cell = prepareLines([c], ctx)
+                  return (
+                    <td key={ci} dir={cell.dir}>
+                      {inline(cell.lines[0], ctx, `${key}-${ri}-${ci}`, true)}
+                    </td>
+                  )
+                })}
               </tr>
             ))}
           </tbody>
@@ -309,9 +405,10 @@ function RichTextImpl({ text, cloze, inline: inlineOnly = false, className }: Pr
   const s = extract(text, cloze, ctx)
 
   if (inlineOnly) {
+    const { lines, dir } = prepareLines([s.replace(/\s*\n\s*/g, ' ')], ctx)
     return (
-      <span className={className} dir="auto">
-        {inline(s.replace(/\s*\n\s*/g, ' '), ctx, 'i')}
+      <span className={className} dir={dir ?? 'auto'}>
+        {inline(lines[0], ctx, 'i', true)}
       </span>
     )
   }

@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { isLeech, type Card } from '../lib/types'
+import { plainBidi } from '../lib/bidi'
 import { RichText } from './RichText'
 import { LeechBadge, MasteryMeter, TypeBadge } from './ui'
 
@@ -18,8 +19,8 @@ export function CardTitle({ card }: { card: Card }) {
       const i = card.masks?.findIndex((x) => x.id === card.maskId) ?? -1
       const m = i >= 0 ? card.masks![i] : undefined
       return (
-        <span dir="auto">
-          {card.prompt || 'הסתרת תמונה'} — <bdi>{m?.label || `מלבן ${i + 1}`}</bdi>
+        <span dir={plainBidi(card.prompt || 'הסתרת תמונה').dir ?? 'auto'}>
+          {plainBidi(card.prompt || 'הסתרת תמונה').text} — <bdi>{m?.label || `מלבן ${i + 1}`}</bdi>
         </span>
       )
     }
