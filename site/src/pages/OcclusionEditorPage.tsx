@@ -4,11 +4,12 @@ import { Icon } from '../components/Icon'
 import { OcclusionCanvas, type CanvasTool } from '../components/OcclusionCanvas'
 import { OcrReview, type ReviewDraft } from '../components/OcrReview'
 import { Button, Checkbox, Field, IconButton, Spinner, Kbd, ProgressBar, Segmented, TagInput } from '../components/ui'
-import { applyDeletion, applyNotePlan, deleteImages, newId, saveImage, useCards, useDeck, useDecks, useImage } from '../data/store'
+import { applyDeletion, applyNotePlan, deleteImages, newId, saveImage, updateCards, useCards, useDeck, useDecks, useImage } from '../data/store'
 import { ALLOWED_IMAGE_TYPES, compressImageSet, dataUrlToBlob, type CompressedImage } from '../lib/image'
 import { overlapRatio } from '../lib/ocr/labels'
 import { finalMasks, masksFromDetected } from '../lib/ocr/review'
 import { planCardDeletion, planOcclusionNote } from '../lib/notes'
+import { detachCloze } from '../lib/convertCard'
 import { DEFAULT_PROMPT, targetsOf } from '../lib/occlusion'
 import { MAX_EXTRA, MAX_HINT, MAX_LABEL, MAX_MASK_NOTE, MAX_MASKS, type Mask, type OcclusionMode, type RevealStyle } from '../lib/types'
 import { useIsDesktop, useMedia } from '../lib/useMedia'
@@ -48,6 +49,9 @@ function OcclusionEditor() {
   const { cards, notes } = useCards(deckId)
 
   const isNew = !routeNoteId || routeNoteId === 'new'
+  /** A non-image card of this deck that the new image card replaces (type changed in the card editor). */
+  const replaceId = isNew ? params.get('replace') : null
+  const replacing = replaceId ? cards.find((c) => c.id === replaceId && c.type !== 'image') : undefined
   const siblings = useMemo(
     () => (isNew ? [] : cards.filter((c) => c.type === 'image' && (c.noteId === routeNoteId || c.id === routeNoteId))),
     [cards, isNew, routeNoteId],
@@ -87,7 +91,7 @@ function OcclusionEditor() {
   const [typeAnswer, setTypeAnswer] = useState(!!first?.typeAnswer)
   /** "קיבוץ": the box whose group the next tapped box joins. */
   const [groupFrom, setGroupFrom] = useState<string | null>(null)
-  const [tags, setTags] = useState<string[]>(first?.tags ?? [])
+  const [tags, setTags] = useState<string[]>(first?.tags ?? replacing?.tags ?? [])
   const [busy, setBusy] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -366,6 +370,12 @@ function OcclusionEditor() {
     if (pending && imageId && !cards.some((c) => c.imageId === imageId && c.noteId !== noteId)) {
       deleteImages([imageId])
     }
+    // Converted from another card type: the image card replaces it.
+    if (replacing) {
+      const detach = detachCloze(replacing, cards)
+      await applyDeletion(deckId, planCardDeletion([replacing], cards, new Set(notes.map((n) => n.id))))
+      if (detach.length) await updateCards(deckId, detach.map((d) => ({ id: d.id, patch: { text: d.text } })))
+    }
     if (!leaveToStudy(navigate, params, location.state)) navigate(`/deck/${deckId}`)
   }
 
@@ -630,7 +640,7 @@ function OcclusionEditor() {
         <div className="stack" style={{ flex: 1 }}>
           <div className="topbar">
             <IconButton icon="back" label="חזרה" onClick={back} />
-            <div className="topbar__title">הסתרת תמונה</div>
+            <div className="topbar__title">{replacing ? 'המרה לכרטיס תמונה' : 'הסתרת תמונה'}</div>
             <span style={{ width: 44 }} />
           </div>
           <div className="stack" style={{ gap: 12, padding: '4px 16px 16px' }}>
@@ -696,7 +706,7 @@ function OcclusionEditor() {
               <button type="button" className="icon-btn" aria-label="חזרה" onClick={back}>
                 <Icon name="back" size={20} />
               </button>
-              <span style={{ fontSize: 17, fontWeight: 600 }}>{isNew ? 'כרטיס תמונה חדש' : 'עריכת כרטיס תמונה'}</span>
+              <span style={{ fontSize: 17, fontWeight: 600 }}>{replacing ? 'המרה לכרטיס תמונה' : isNew ? 'כרטיס תמונה חדש' : 'עריכת כרטיס תמונה'}</span>
               <span className="faint" style={{ fontSize: 14 }}>
                 <bdi>{deck?.name}</bdi>
               </span>

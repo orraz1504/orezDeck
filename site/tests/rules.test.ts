@@ -178,6 +178,14 @@ describe('editing a card (from the editor or mid-session)', () => {
     )
   })
 
+  it('changing the type removes the old fields and keeps the progress', async () => {
+    const ref = doc(me(), cardPath)
+    await assertSucceeds(updateDoc(ref, { type: 'cloze', text: 'a {{c1::b}}', clozeIndex: 1, noteId: 'c1', front: deleteField(), lapsesSinceEdit: 0 }))
+    await assertSucceeds(updateDoc(ref, { type: 'basic', front: 'a […]', back: 'b', text: deleteField(), clozeIndex: deleteField(), noteId: deleteField() }))
+    await assertSucceeds(updateDoc(ref, { type: 'problem', variants: [{ front: 'a', steps: [] }], back: deleteField(), imageId: deleteField() }))
+    await assertFails(updateDoc(doc(eve(), cardPath), { type: 'basic', front: 'x', back: 'y' }))
+  })
+
   it("another signed-in user can't edit, delete or overwrite my card", async () => {
     const ref = doc(eve(), cardPath)
     await assertFails(updateDoc(ref, edit))

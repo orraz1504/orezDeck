@@ -75,3 +75,8 @@ export function wrapCloze(text: string, start: number, end: number, index?: numb
 export function clozePlain(text: string): string {
   return replaceClozes(text, (m) => m.content)
 }
+
+/** The text with cloze `index` turned back into plain text (the other clozes stay). */
+export function unwrapCloze(text: string, index: number): string {
+  return replaceClozes(text, (m) => (m.index === index ? m.content : text.slice(m.start, m.end)))
+}

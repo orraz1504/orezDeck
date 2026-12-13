@@ -5,9 +5,10 @@ import { CardFace, ProblemPrompt, ProblemSteps, type AnswerImagePreview } from '
 import { Icon } from '../components/Icon'
 import { RichField } from '../components/RichField'
 import { Button, Field, IconButton, Spinner, Segmented, TagInput, useToast } from '../components/ui'
-import { addCards, applyDeletion, applyNotePlan, deleteImages, newId, saveImage, updateCard, useCards, useDeck, useDecks, useImage } from '../data/store'
+import { addCards, applyDeletion, applyNotePlan, deleteImages, newId, saveImage, updateCard, updateCards, useCards, useDeck, useDecks, useImage } from '../data/store'
 import { ALLOWED_IMAGE_TYPES, compressImageSet, type CompressedSet } from '../lib/image'
 import { clozeIndices, wrapCloze } from '../lib/cloze'
+import { carryFields, detachCloze, staleKeys } from '../lib/convertCard'
 import { goBack, leaveToStudy, returnPath } from '../lib/nav'
 import { changesContent, planCardDeletion, planClozeNote, resetLeechOnEdit } from '../lib/notes'
 import { CARD_TYPE_LABEL, type Card, type CardType, type ProblemVariant } from '../lib/types'
@@ -110,12 +111,21 @@ function CardEditor() {
     const oldPicture = existing?.imageId
     const picture = !takesPicture ? undefined : picked ? saveImage(picked.image, picked.hires) : pictureRemoved ? undefined : oldPicture
     const dropPicture = !!oldPicture && picture !== oldPicture
+    // Type changed: the old type's fields are removed (progress and the card id are kept).
+    const converting = !!existing && existing.type !== type
+    const unset = Object.fromEntries((existing ? staleKeys(existing, type) : []).map((k) => [k, deleteField()])) as Partial<Card>
     try {
       if (type === 'cloze') {
         const noteId = existing?.noteId ?? (existing ? existing.id : newId())
-        const siblings = existing ? cards.filter((c) => (existing.noteId ? c.noteId === existing.noteId : c.id === existing.id)) : []
+        // A card turning into a cloze becomes the text's first cloze card (keeping its progress).
+        const siblings = !existing
+          ? []
+          : converting
+            ? [{ ...existing, clozeIndex: clozeNums[0] }]
+            : cards.filter((c) => (existing.noteId ? c.noteId === existing.noteId : c.id === existing.id))
         const plan = resetLeechOnEdit(planClozeNote(siblings, noteId, { text: text.trim(), back: back.trim(), tags, imageId: picture }), siblings)
         if (!picture && dropPicture) plan.update = plan.update.map((u) => ({ ...u, patch: { ...u.patch, imageId: deleteField() as unknown as string } }))
+        if (converting) plan.update = plan.update.map((u) => (u.id === existing!.id ? { ...u, patch: { ...unset, ...u.patch, lapsesSinceEdit: 0 } } : u))
         await applyNotePlan(dest, plan)
       } else {
         const data: Partial<Card> =
@@ -123,11 +133,18 @@ function CardEditor() {
             ? { type, front: front.trim(), back: back.trim(), tags, ...(picture ? { imageId: picture } : {}) }
             : { type, front: front.trim() || group.trim() || cleanVariants[0].front.slice(0, 80), group: group.trim() || undefined, variants: cleanVariants, tags }
         if (existing) {
-          const patch = changesContent(existing, data) || dropPicture ? { ...data, lapsesSinceEdit: 0 } : data
+          const patch = converting || changesContent(existing, data) || dropPicture ? { ...unset, ...data, lapsesSinceEdit: 0 } : data
           await updateCard(deckId, existing.id, !picture && oldPicture ? { ...patch, imageId: deleteField() as unknown as string } : patch)
+          // A cloze card leaving its text: the rest of the text no longer hides that cloze.
+          if (converting) {
+            const detach = detachCloze(existing, cards)
+            if (detach.length) await updateCards(deckId, detach.map((d) => ({ id: d.id, patch: { text: d.text } })))
+          }
         } else await addCards(dest, [data as Card])
       }
-      if (dropPicture && !cards.some((c) => c.imageId === oldPicture && c.noteId !== existing?.noteId && c.id !== existing?.id)) deleteImages([oldPicture])
+      // Its other cloze cards still use the picture, unless this card just left the text.
+      const sharesNote = (c: Card) => type === 'cloze' && !!existing?.noteId && c.noteId === existing.noteId
+      if (dropPicture && !cards.some((c) => c.imageId === oldPicture && c.id !== existing?.id && !sharesNote(c))) deleteImages([oldPicture])
       if (addAnother) {
         setFront('')
         setBack('')
@@ -143,6 +160,29 @@ function CardEditor() {
     } finally {
       setBusy(false)
     }
+  }
+
+  /**
+   * Switching type carries the content over (e.g. a basic question becomes the cloze text), so
+   * an existing card can be converted without retyping it. Image cards have their own editor:
+   * an existing card is replaced by the new image card once that is saved.
+   */
+  const switchType = (t: CardType) => {
+    if (t === type) return
+    if (t === 'image') {
+      if (!existing) return navigate(`/deck/${deckId}/occlusion/new`)
+      if (!confirm('להפוך לכרטיס תמונה? כרטיס התמונה שתיצרו יחליף את הכרטיס הזה, וההתקדמות שלו לא תעבור.')) return
+      const q = new URLSearchParams(location.search)
+      q.set('replace', existing.id)
+      return navigate(`/deck/${deckId}/occlusion/new?${q}`, { replace: true, state: location.state })
+    }
+    const next = carryFields(type, t, { front, back, text, variants }, existing?.type === 'cloze' ? existing.clozeIndex : clozeNums[0])
+    setFront(next.front)
+    setBack(next.back)
+    setText(next.text)
+    setVariants(next.variants)
+    setPreviewVariant(0)
+    setType(t)
   }
 
   /** Cancel / back: to the study session it came from, else back in history. */
@@ -250,7 +290,7 @@ function CardEditor() {
     <div className="editor-form">
       <Segmented
         value={type}
-        onChange={(t) => (t === 'image' ? navigate(`/deck/${deckId}/occlusion/new`) : setType(t))}
+        onChange={switchType}
         options={TYPES.map((t) => ({ value: t, label: CARD_TYPE_LABEL[t] }))}
         className="type-picker"
       />
