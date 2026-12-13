@@ -245,6 +245,32 @@
   color: var(--bg);
 }
 
+/* The picked category: an × to go back to all cards. Its space is kept, so nothing shifts. */
+.chip--clearable {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chip__x {
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.chip--clearable:hover .chip__x,
+.chip--clearable:focus-visible .chip__x {
+  opacity: 0.85;
+}
+
+/* No hover on touch screens: always show it. */
+@media (hover: none) {
+  .chip__x {
+    opacity: 0.85;
+  }
+}
+
 .tag {
   display: inline-flex;
   align-items: center;

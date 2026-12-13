@@ -170,10 +170,20 @@ export function ModeCard({
 
 /* ─────────── Chips, tags, badges ─────────── */
 
-export function Chip({ active, onClick, children }: { active?: boolean; onClick?: () => void; children: ReactNode }) {
+/**
+ * A filter chip. `clearable`: while active, an × shows (on hover; always on touch screens) and
+ * the click is meant to clear the filter (the caller's onClick does it).
+ */
+export function Chip({ active, clearable, onClick, children }: { active?: boolean; clearable?: boolean; onClick?: () => void; children: ReactNode }) {
+  const clears = !!active && !!clearable
   return (
-    <button type="button" className="chip" aria-pressed={!!active} onClick={onClick}>
+    <button type="button" className={`chip ${clears ? 'chip--clearable' : ''}`} aria-pressed={!!active} onClick={onClick} title={clears ? 'הצג הכל' : undefined}>
       {children}
+      {clears && (
+        <span className="chip__x" aria-hidden="true">
+          ×
+        </span>
+      )}
     </button>
   )
 }

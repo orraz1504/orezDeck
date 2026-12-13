@@ -293,12 +293,13 @@ export function DeckPage() {
         הכל
       </Chip>
       {stats.leeches > 0 && (
-        <Chip active={tag === '__leech'} onClick={() => setTag('__leech')}>
+        <Chip active={tag === '__leech'} clearable onClick={() => setTag(tag === '__leech' ? null : '__leech')}>
           עלוקות · {stats.leeches}
         </Chip>
       )}
       {tags.map((t) => (
-        <Chip key={t} active={tag === t} onClick={() => setTag(t)}>
+        // Tapping the picked category again goes back to all cards.
+        <Chip key={t} active={tag === t} clearable onClick={() => setTag(tag === t ? null : t)}>
           <bdi>{t}</bdi>
         </Chip>
       ))}
