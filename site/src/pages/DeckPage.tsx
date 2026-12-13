@@ -18,6 +18,7 @@ import {
   useToast,
 } from '../components/ui'
 import { applyDeletion, applyNotePlan, deleteDeck, useCards, useDeck } from '../data/store'
+import { useDeckCategory } from '../lib/prefs'
 import { halfMovedNotes, planCardDeletion, planNoteRepair } from '../lib/notes'
 import { clozePlain } from '../lib/cloze'
 import { examSummary, formatEpoch, n } from '../lib/format'
@@ -51,7 +52,8 @@ export function DeckPage() {
   const [mode, setMode] = useState<StudyMode>('continue')
   const [size, setSize] = useState<SessionSize>(50)
   const [query, setQuery] = useState('')
-  const [tag, setTag] = useState<string | null>(null)
+  /** Picked category: kept per deck until another chip is picked or the app is closed. */
+  const [pickedTag, setTag] = useDeckCategory(deckId)
   const [limit, setLimit] = useState(PAGE)
   const [editing, setEditing] = useState(false)
   // Select mode: null = off; otherwise the ids of the ticked cards.
@@ -64,6 +66,9 @@ export function DeckPage() {
   const stats = useMemo(() => deckStats(cards, round), [cards, round])
   const tags = useMemo(() => [...new Set(cards.flatMap((c) => c.tags))].sort((a, b) => a.localeCompare(b, 'he')), [cards])
 
+  // A category whose cards are all gone (or still loading) shows as "all", but stays picked:
+  // it comes back if cards with that tag appear again.
+  const tag = pickedTag && (pickedTag === '__leech' || tags.includes(pickedTag)) ? pickedTag : null
   // The tag picked in the card list also limits the next session to that category.
   // Ignore it once it no longer exists (its last card was deleted or retagged).
   const scopeTag = tag && tag !== '__leech' && tags.includes(tag) ? tag : null

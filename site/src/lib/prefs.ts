@@ -48,3 +48,40 @@ const quitSummary = boolPref('kartisiyot.quitSummary', true)
 /** Leaving a session early shows the session summary (on by default). */
 export const setQuitSummaryPref = quitSummary.set
 export const useQuitSummaryPref = quitSummary.use
+
+/* ── Category (tag chip) picked on each deck's page ──
+ * Kept for the app session (sessionStorage): it survives studying, editing, deleting and coming
+ * back to the deck, and changes only when another chip is picked. Closing the app clears it. */
+const CATEGORY_KEY = 'kartisiyot.deckCategory'
+const categoryListeners = new Set<() => void>()
+let categories: Record<string, string> = (() => {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(CATEGORY_KEY) ?? '{}') as unknown
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+})()
+
+export function setDeckCategory(deckId: string, tag: string | null) {
+  const { [deckId]: _old, ...rest } = categories
+  categories = tag === null ? rest : { ...rest, [deckId]: tag }
+  try {
+    sessionStorage.setItem(CATEGORY_KEY, JSON.stringify(categories))
+  } catch {
+    /* ignore: it's kept in memory for this tab */
+  }
+  categoryListeners.forEach((l) => l())
+}
+
+/** The category picked on this deck's page (null = all cards), and its setter. */
+export function useDeckCategory(deckId: string | undefined): [string | null, (tag: string | null) => void] {
+  const tag = useSyncExternalStore(
+    (l) => {
+      categoryListeners.add(l)
+      return () => categoryListeners.delete(l)
+    },
+    () => (deckId ? (categories[deckId] ?? null) : null),
+  )
+  return [typeof tag === 'string' ? tag : null, (t) => deckId && setDeckCategory(deckId, t)]
+}

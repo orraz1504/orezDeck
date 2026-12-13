@@ -58,14 +58,9 @@ export function CardRow({ deckId, card, selected, onToggle }: RowProps) {
           </span>
         </div>
         <div className="card-row__meta">
-          <span>
+          <span className="card-row__badges">
             <TypeBadge type={card.type} />
-            {isLeech(card) && (
-              <>
-                {' '}
-                <LeechBadge />
-              </>
-            )}
+            {isLeech(card) && <LeechBadge />}
           </span>
           <span className="ellipsis" dir="auto">
             {card.tags.join(', ')}

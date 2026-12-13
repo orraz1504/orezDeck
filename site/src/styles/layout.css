@@ -352,11 +352,20 @@
   align-items: center;
 }
 
+/* Type and leech badges side by side, never stacked */
+.card-row__badges {
+  display: flex;
+  gap: 4px;
+  flex-wrap: nowrap;
+  flex: none;
+}
+
 @media (min-width: 960px) {
   .card-table__head,
   .card-table .list__row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 90px 150px 90px;
+    /* Type column fits two badges (type + leech) on one line. */
+    grid-template-columns: minmax(0, 1fr) 116px 150px 90px;
     gap: 12px;
     padding: 11px 16px;
   }
