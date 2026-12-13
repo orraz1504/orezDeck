@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Icon } from '../components/Icon'
 import { OcclusionCanvas, type CanvasTool } from '../components/OcclusionCanvas'
 import { OcrReview, type ReviewDraft } from '../components/OcrReview'
@@ -12,7 +12,7 @@ import { planCardDeletion, planOcclusionNote } from '../lib/notes'
 import { DEFAULT_PROMPT, targetsOf } from '../lib/occlusion'
 import { MAX_EXTRA, MAX_HINT, MAX_LABEL, MAX_MASK_NOTE, MAX_MASKS, type Mask, type OcclusionMode, type RevealStyle } from '../lib/types'
 import { useIsDesktop, useMedia } from '../lib/useMedia'
-import { goBack, returnPath } from '../lib/nav'
+import { goBack, leaveToStudy } from '../lib/nav'
 
 /**
  * Image occlusion editor. A picked / pasted image is compressed in the browser
@@ -41,6 +41,7 @@ function OcclusionEditor() {
   const { deckId = '', noteId: routeNoteId } = useParams()
   const [params] = useSearchParams()
   const navigate = useNavigate()
+  const location = useLocation()
   const desktop = useIsDesktop()
   const touch = useMedia('(pointer: coarse)')
   const { deck } = useDeck(deckId)
@@ -365,15 +366,19 @@ function OcclusionEditor() {
     if (pending && imageId && !cards.some((c) => c.imageId === imageId && c.noteId !== noteId)) {
       deleteImages([imageId])
     }
-    navigate(returnPath(params) ?? `/deck/${deckId}`, { replace: !!returnPath(params) })
+    if (!leaveToStudy(navigate, params, location.state)) navigate(`/deck/${deckId}`)
   }
 
-  const back = () => goBack(navigate, `/deck/${deckId}`)
+  /** Back / cancel: to the study session it came from, else back in history. */
+  const back = () => {
+    if (!leaveToStudy(navigate, params, location.state)) goBack(navigate, `/deck/${deckId}`)
+  }
 
   const remove = async () => {
     if (!confirm(`למחוק את התמונה ואת כל ${siblings.length} הכרטיסים שלה?`)) return
     await applyDeletion(deckId, planCardDeletion(siblings, cards, new Set(notes.map((n) => n.id))))
-    navigate(`/deck/${deckId}`, { replace: true })
+    // From a session: it skips the deleted cards and goes on.
+    if (!leaveToStudy(navigate, params, location.state)) navigate(`/deck/${deckId}`, { replace: true })
   }
 
   const createLabel = targets.length ? `${isNew ? 'צור' : 'שמור'} ${cardCount} כרטיסים` : 'סמנו מלבנים'

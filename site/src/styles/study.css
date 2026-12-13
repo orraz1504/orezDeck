@@ -1921,8 +1921,8 @@ math-field.math-editor__field {
   font-weight: 600;
 }
 
-/* Delete in the study bar */
-.study__delete {
+/* Edit and delete in the study bar */
+.study__tool {
   color: var(--ink3);
 }
 

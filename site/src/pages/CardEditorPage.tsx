@@ -1,6 +1,6 @@
 import { deleteField } from 'firebase/firestore'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CardFace, ProblemPrompt, ProblemSteps, type AnswerImagePreview } from '../components/CardFace'
 import { Icon } from '../components/Icon'
 import { RichField } from '../components/RichField'
@@ -8,7 +8,7 @@ import { Button, Field, IconButton, Spinner, Segmented, TagInput, useToast } fro
 import { addCards, applyDeletion, applyNotePlan, deleteImages, newId, saveImage, updateCard, useCards, useDeck, useDecks, useImage } from '../data/store'
 import { ALLOWED_IMAGE_TYPES, compressImageSet, type CompressedSet } from '../lib/image'
 import { clozeIndices, wrapCloze } from '../lib/cloze'
-import { goBack, returnPath } from '../lib/nav'
+import { goBack, leaveToStudy, returnPath } from '../lib/nav'
 import { changesContent, planCardDeletion, planClozeNote, resetLeechOnEdit } from '../lib/notes'
 import { CARD_TYPE_LABEL, type Card, type CardType, type ProblemVariant } from '../lib/types'
 
@@ -28,6 +28,7 @@ function CardEditor() {
   const { deckId = '', cardId } = useParams()
   const [params] = useSearchParams()
   const navigate = useNavigate()
+  const location = useLocation()
   const { deck } = useDeck(deckId)
   const { decks } = useDecks()
   const { cards } = useCards(deckId)
@@ -89,8 +90,9 @@ function CardEditor() {
   const allTags = useMemo(() => [...new Set(cards.flatMap((c) => c.tags))], [cards])
   const clozeNums = clozeIndices(text)
 
-  if (cardId && !existing && cards.length) return <Navigate to={`/deck/${deckId}`} replace />
-  if (existing?.type === 'image') return <Navigate to={`/deck/${deckId}/occlusion/${existing.noteId ?? existing.id}`} replace />
+  // Gone (deleted elsewhere): back to the session it was opened from, or to the deck.
+  if (cardId && !existing && cards.length) return <Navigate to={returnPath(params) ?? `/deck/${deckId}`} replace />
+  if (existing?.type === 'image') return <Navigate to={`/deck/${deckId}/occlusion/${existing.noteId ?? existing.id}${location.search}`} replace state={location.state} />
 
   const cleanVariants = variants
     .map((v) => ({ front: v.front.trim(), steps: v.steps.filter((s) => s.title.trim() || s.body.trim()) }))
@@ -136,13 +138,16 @@ function CardEditor() {
         showToast('הכרטיס נשמר')
         window.scrollTo({ top: 0 })
       } else {
-        const ret = returnPath(params)
-        if (ret) navigate(ret, { replace: true })
-        else navigate(`/deck/${dest}`)
+        if (!leaveToStudy(navigate, params, location.state)) navigate(`/deck/${dest}`)
       }
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Cancel / back: to the study session it came from, else back in history. */
+  const cancel = () => {
+    if (!leaveToStudy(navigate, params, location.state)) goBack(navigate, `/deck/${deckId}`)
   }
 
   const remove = async () => {
@@ -152,7 +157,8 @@ function CardEditor() {
     if (!confirm(msg)) return
     // Also deletes the answer picture, once no other card uses it.
     await applyDeletion(deckId, planCardDeletion(siblings, cards, new Set()))
-    navigate(`/deck/${deckId}`, { replace: true })
+    // From a session: it skips the deleted card(s) and goes on.
+    if (!leaveToStudy(navigate, params, location.state)) navigate(`/deck/${deckId}`, { replace: true })
   }
 
   /* ─────────── Preview ─────────── */
@@ -455,7 +461,7 @@ function CardEditor() {
     <div className="stack" style={{ minHeight: '100dvh' }}>
       {/* Mobile header */}
       <div className="topbar mobile-only">
-        <IconButton icon="close" label="ביטול" onClick={() => goBack(navigate, `/deck/${deckId}`)} />
+        <IconButton icon="close" label="ביטול" onClick={cancel} />
         <div className="topbar__title">{title}</div>
         <button type="button" className="topbar__action" disabled={!valid || busy} onClick={() => save(false)} style={!valid ? { color: 'var(--ink3)' } : undefined}>
           שמירה
@@ -465,7 +471,7 @@ function CardEditor() {
       {/* Desktop header */}
       <div className="editor-head desktop-only">
         <div className="row" style={{ gap: 12 }}>
-          <button type="button" className="icon-btn" aria-label="חזרה" onClick={() => goBack(navigate, `/deck/${deckId}`)}>
+          <button type="button" className="icon-btn" aria-label="חזרה" onClick={cancel}>
             <Icon name="back" size={20} />
           </button>
           <span style={{ fontSize: 17, fontWeight: 600 }}>{title}</span>

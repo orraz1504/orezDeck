@@ -158,6 +158,59 @@ describe('schema validation', () => {
   })
 })
 
+// Editing a card while studying writes the same docs as the editor: an update to the card
+// (content fields, and lapsesSinceEdit reset to 0). Only the owner may, and it must stay valid.
+describe('editing a card (from the editor or mid-session)', () => {
+  beforeEach(async () => {
+    await seed('users/me/decks/d1', deck)
+    await seed('users/me/decks/d1/cards/c1', { ...card, imageId: 'i1', mastery: 2, lapses: 3, lapsesSinceEdit: 3, seenInRound: 1 })
+  })
+  const cardPath = 'users/me/decks/d1/cards/c1'
+  const edit = { front: 'שאלה מתוקנת', back: 'תשובה מתוקנת', tags: ['לב', 'heart'], lapsesSinceEdit: 0 }
+
+  it('I can edit content, tags and the answer picture of my card', async () => {
+    const ref = doc(me(), cardPath)
+    await assertSucceeds(updateDoc(ref, edit))
+    await assertSucceeds(updateDoc(ref, { imageId: deleteField() }))
+    await assertSucceeds(updateDoc(ref, { type: 'cloze', text: 'a {{c1::b}}', clozeIndex: 1, noteId: 'n1' }))
+    await assertSucceeds(
+      updateDoc(ref, { type: 'problem', group: 'g', variants: [{ front: 'n = 36', steps: [{ title: 'H0', body: 'x' }] }], lastVariant: 0 }),
+    )
+  })
+
+  it("another signed-in user can't edit, delete or overwrite my card", async () => {
+    const ref = doc(eve(), cardPath)
+    await assertFails(updateDoc(ref, edit))
+    await assertFails(updateDoc(ref, { mastery: 5 }))
+    await assertFails(setDoc(ref, card))
+    await assertFails(deleteDoc(ref))
+    await assertFails(getDoc(ref))
+  })
+
+  it("signed-out users can't edit my card", async () => {
+    await assertFails(updateDoc(doc(anon(), cardPath), edit))
+  })
+
+  it("I can't write into another user's space", async () => {
+    await assertFails(setDoc(doc(me(), 'users/eve/decks/d1/cards/c1'), card))
+    await assertFails(updateDoc(doc(me(), 'users/eve/decks/d1/cards/c1'), edit))
+  })
+
+  it('an edit must leave a valid card', async () => {
+    const ref = doc(me(), cardPath)
+    await assertFails(updateDoc(ref, { ...edit, owner: 'eve' }))
+    await assertFails(updateDoc(ref, { type: 'html' }))
+    await assertFails(updateDoc(ref, { type: deleteField() }))
+    await assertFails(updateDoc(ref, { tags: deleteField() }))
+    await assertFails(updateDoc(ref, { front: 'x'.repeat(20001) }))
+    await assertFails(updateDoc(ref, { front: 42 }))
+    await assertFails(updateDoc(ref, { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }))
+    await assertFails(updateDoc(ref, { variants: Array.from({ length: 31 }, () => ({ front: 'x', steps: [] })) }))
+    await assertFails(updateDoc(ref, { ...edit, mastery: 6 }))
+    await assertFails(updateDoc(ref, { ...edit, createdAt: now + 86_400_000 }))
+  })
+})
+
 describe('occlusion masks', () => {
   beforeEach(() => seed('users/me/decks/d1', deck))
   const cardRef = () => doc(me(), 'users/me/decks/d1/cards/c1')

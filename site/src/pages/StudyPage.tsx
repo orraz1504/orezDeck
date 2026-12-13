@@ -71,6 +71,8 @@ interface Parked {
   session: SessionState
   startedAt: number
   newlySeen: number
+  /** Image boxes already asked this session (hide-one cards keep them covered). */
+  asked?: Record<string, string[]>
 }
 const PARK_KEY = 'kartisiyot.parkedSession'
 
@@ -118,6 +120,7 @@ function parseParams(params: URLSearchParams): { mode: StudyMode; size: SessionS
 export function StudyPage() {
   const { deckId = '' } = useParams()
   const [params] = useSearchParams()
+  const location = useLocation()
   const { deck, loading: deckLoading } = useDeck(deckId)
   const { cards, notes, loading } = useCards(deckId)
   const { mode, size, tag } = parseParams(params)
@@ -151,7 +154,8 @@ export function StudyPage() {
       size={size}
       tag={tag}
       parkKey={parkKey}
-      resume={params.get('resume') === '1'}
+      // Back from an editor opened mid-session: by history (state) or by the editor's return link (?resume=1).
+      resume={params.get('resume') === '1' || (location.state as { resume?: boolean } | null)?.resume === true}
     />
   )
 }
@@ -198,9 +202,11 @@ function Session({
   // A session parked by "ערוך עכשיו" resumes where it was; otherwise plan once,
   // from the cards as they were when the session started.
   const [parked] = useState(() => (resume ? unpark(parkKey) : null))
+  // Keyed on the parked session (fixed at mount), not on `resume`: editNow marks this history
+  // entry as resumable just before leaving, and that must not wipe the session it just parked.
   useEffect(() => {
-    if (resume) clearParked()
-  }, [resume])
+    if (parked) clearParked()
+  }, [parked])
   const [plan] = useState(
     () =>
       parked?.plan ??
@@ -247,7 +253,7 @@ function Session({
   /* ── Image cards: what was typed / tapped, and boxes already asked this session ── */
   const [attempt, setAttempt] = useState<ImageAttempt>({})
   /** noteId → target keys shown this session (hide-one cards keep those boxes covered). */
-  const [asked, setAsked] = useState<Record<string, string[]>>({})
+  const [asked, setAsked] = useState<Record<string, string[]>>(() => parked?.asked ?? {})
   useEffect(() => {
     setAttempt({})
     const c = session.current ? byId.get(session.current.id) : undefined
@@ -459,14 +465,21 @@ function Session({
     else setSession(next)
   }
 
-  /** "ערוך עכשיו": park the session, open the editor, come back here after saving. */
-  const editNow = () => {
+  /**
+   * Edit the card on screen ("עריכה" in the bar, E, or "ערוך עכשיו" on leeches): park the session,
+   * open the editor, and come back to the same card after saving, cancelling or the back button.
+   * This history entry is marked resumable first, so going back (in the app or the browser /
+   * phone back button) resumes the session instead of planning a new one.
+   */
+  const editNow = useCallback(() => {
     if (!current) return
-    park({ key: parkKey, plan, session, startedAt, newlySeen: newlySeen.current })
+    park({ key: parkKey, plan, session, startedAt, newlySeen: newlySeen.current, asked })
+    if (flipTimer.current) clearTimeout(flipTimer.current)
     const back = new URLSearchParams(location.search)
     back.set('resume', '1')
-    navigate(`${cardEditPath(deckId, current)}?return=${encodeURIComponent(`${location.pathname}?${back}`)}`)
-  }
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: { resume: true } })
+    navigate(`${cardEditPath(deckId, current)}?return=${encodeURIComponent(`${location.pathname}?${back}`)}`, { state: { fromStudy: true } })
+  }, [current, parkKey, plan, session, startedAt, asked, location.pathname, location.search, navigate, deckId])
 
   const copySplitPrompt = async () => {
     if (!current) return
@@ -498,7 +511,11 @@ function Session({
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       if (deleteOpen) return // the sheet handles Esc itself
-      if (e.key === 'Escape') quit()
+      if (e.code === 'KeyE' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+        // By key position, so it also works on a Hebrew layout (ק).
+        e.preventDefault()
+        editNow()
+      } else if (e.key === 'Escape') quit()
       else if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault()
         reveal()
@@ -508,7 +525,7 @@ function Session({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [revealed, reveal, rate, quit, deleteOpen])
+  }, [revealed, reveal, rate, quit, deleteOpen, editNow])
 
   if (!current) {
     // Nothing to study (empty pool), or every remaining card was deleted.
@@ -562,7 +579,8 @@ function Session({
             · {MODE_LABEL[mode]}
           </span>
         </div>
-        <IconButton icon="trash" label="מחיקת הכרטיס" className="study__delete" onClick={() => setDeleteOpen(true)} />
+        <IconButton icon="pencil" label="עריכת הכרטיס" className="study__tool" onClick={editNow} />
+        <IconButton icon="trash" label="מחיקת הכרטיס" className="study__tool" onClick={() => setDeleteOpen(true)} />
         <div className="study__left">
           נותרו <span className="num">{left}</span>
           {repeats > 0 && (
@@ -664,6 +682,9 @@ function Session({
             {!variant && <span>או לחיצה על הכרטיס</span>}
           </>
         )}
+        <span>
+          <Kbd>E</Kbd> עריכה
+        </span>
       </div>
       {deleteOpen && (
         <Sheet title="למחוק את הכרטיס?" onClose={() => setDeleteOpen(false)}>
