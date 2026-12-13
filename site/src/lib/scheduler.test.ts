@@ -13,7 +13,6 @@ import {
   plannedLeft,
   repeatsLeft,
   rateCurrent,
-  slowThreshold,
   startSession,
   type SchedCard,
   type SessionPlan,
@@ -460,9 +459,9 @@ describe('applyRating', () => {
     expect(applyRating({ ...base, seenInRound: 4 }, 'good', 3, 1).seenInRound).toBe(4)
   })
 
-  it('a slow "טוב" (≥ 20 s) counts as "קשה" when the setting is on', () => {
-    const slow = { answerMs: 25_000, slowGoodAsHard: true, cardType: 'basic' as const }
-    expect(applyRating(base, 'good', 1, 1, slow)).toMatchObject({ mastery: 3, lastRating: 'good', lastAnswerMs: 25_000 })
+  it('a slow "טוב" counts as "קשה" when the setting is on (the card has a normal time)', () => {
+    const slow = { answerMs: 25_000, slowGoodAsHard: true, cardType: 'basic' as const, typicalMs: 8000 }
+    expect(applyRating(base, 'good', 1, 1, slow)).toMatchObject({ mastery: 3, lastRating: 'good' })
     expect(applyRating(base, 'good', 1, 1, { ...slow, answerMs: 5000 }).mastery).toBe(4)
     expect(applyRating(base, 'good', 1, 1, { ...slow, slowGoodAsHard: false }).mastery).toBe(4)
     expect(isSlowGood('good', { ...slow, cardType: 'problem' })).toBe(false)
@@ -470,24 +469,25 @@ describe('applyRating', () => {
     expect(isSlowGood('easy', slow)).toBe(false)
   })
 
-  it('slow means longer for long cards and for cards that took long before (≤ 60 s)', () => {
-    expect(slowThreshold(0)).toBe(20_000)
-    expect(slowThreshold(80)).toBe(20_000)
-    expect(slowThreshold(280)).toBe(20_000 + 200 * 60)
-    expect(slowThreshold(10_000)).toBe(60_000)
-    expect(slowThreshold(0, 30_000)).toBe(45_000)
-    const opts = { answerMs: 25_000, slowGoodAsHard: true, cardType: 'cloze' as const }
-    expect(isSlowGood('good', { ...opts, textLength: 300 })).toBe(false)
-    expect(isSlowGood('good', { ...opts, previousMs: 20_000 })).toBe(false)
+  it("never slow on a card's first timed answer, or when the person had left", () => {
+    const opts = { slowGoodAsHard: true, cardType: 'basic' as const }
+    expect(applyRating(base, 'good', 1, 1, { ...opts, answerMs: 40_000 })).toMatchObject({ mastery: 4, lastAnswerMs: 40_000 })
+    const away = applyRating({ ...base, lastAnswerMs: 8000 } as typeof base, 'good', 1, 1, { ...opts, answerMs: 10 * 60_000, typicalMs: 8000 })
+    expect(away.mastery).toBe(4)
+    expect(away).not.toHaveProperty('lastAnswerMs') // the stored normal time stays as it was
+  })
+
+  it("stores the card's normal time (a running average), not just the last answer", () => {
+    expect(applyRating(base, 'good', 1, 1, { answerMs: 10_000, typicalMs: 20_000 }).lastAnswerMs).toBe(17_000)
+    expect(applyRating(base, 'good', 1, 1)).not.toHaveProperty('lastAnswerMs')
   })
 
   it('the closing showing: "שוב" halves mastery but is not a lapse', () => {
     expect(applyRating({ ...base, lapsesSinceEdit: 2 }, 'again', 1, 1, { countLapse: false })).toMatchObject({ mastery: 1, lapses: 1, lapsesSinceEdit: 2 })
   })
 
-  it('stores the answer time, capped', () => {
-    expect(applyRating(base, 'good', 1, 1, { answerMs: 10 * HOUR }).lastAnswerMs).toBe(STUDY.maxAnswerMs)
-    expect(applyRating(base, 'good', 1, 1)).not.toHaveProperty('lastAnswerMs')
+  it('caps the stored time', () => {
+    expect(applyRating(base, 'good', 1, 1, { answerMs: 50 * 60_000, typicalMs: 40 * 60_000 }).lastAnswerMs).toBeLessThanOrEqual(STUDY.maxAnswerMs)
   })
 })
 

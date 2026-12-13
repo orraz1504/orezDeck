@@ -71,15 +71,38 @@ export const STUDY = {
    */
   leechCapStrict: false,
 
-  /* Response time (setting, on by default): a slow "טוב" counts as "קשה" for mastery. */
-  slowGoodMs: 20 * SEC,
-  /** Long cards get more time: + this much per character beyond slowGoodFreeChars… */
-  slowGoodMsPerChar: 60,
-  slowGoodFreeChars: 80,
-  /** …and at least this multiple of the card's own previous answer time… */
-  slowGoodVsPrevious: 1.5,
-  /** …but never more than this. */
-  slowGoodMaxMs: 60 * SEC,
+  /*
+   * Response time (setting, on by default): a slow "טוב" counts as "קשה" for mastery.
+   * The clock runs only while the app is in front (time in other apps isn't counted).
+   * See lib/answerTime.ts for how these combine.
+   */
+  /** Minimum "slow" limit for a one-item answer… */
+  slowBaseMs: 15 * SEC,
+  /** …plus this for every further item to recall (list lines, comma parts, clozes of the card)… */
+  slowPerItemMs: 8 * SEC,
+  /** …plus this per question character beyond slowFreeChars (reading time). */
+  slowMsPerChar: 60,
+  slowFreeChars: 80,
+  /** Items counted in one answer at most. */
+  maxAnswerItems: 15,
+  /** Slow = at least this multiple of the card's own normal time (and at least the limit above). */
+  slowVsTypical: 1.5,
+  /**
+   * Away (left to do something else): longer than awayVsTypical × the card's normal time AND
+   * longer than awayVsGlobal × the average over all cards (awayNoGlobalMs while there's no
+   * average yet), and never under awayMinMs. Such an answer isn't judged and isn't learnt from.
+   */
+  awayVsTypical: 3,
+  awayVsGlobal: 6,
+  awayNoGlobalMs: 2 * MIN,
+  awayMinMs: 45 * SEC,
+  /** How fast a card's normal time follows new answers (0–1)… */
+  typicalWeight: 0.3,
+  /** …where one answer counts as at most this multiple of the old normal time. */
+  typicalMaxStep: 2,
+  /** Same for the average over all cards (kept on this device). */
+  globalWeight: 0.05,
+  globalMaxStep: 3,
   /** Stored answer times are capped (and validated by firestore.rules) at this. */
   maxAnswerMs: HOUR,
 

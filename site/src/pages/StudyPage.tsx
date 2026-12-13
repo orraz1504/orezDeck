@@ -36,7 +36,8 @@ import {
   type SessionState,
 } from '../lib/scheduler'
 import { isLeech, type Card, type CardProgress, type Deck, type Rating, type SessionSize, type StudyMode } from '../lib/types'
-import { useQuitSummaryPref, useSlowGoodPref, useSwipePref } from '../lib/prefs'
+import { getGlobalAnswerMs, setGlobalAnswerMs, useQuitSummaryPref, useSlowGoodPref, useSwipePref } from '../lib/prefs'
+import { answerItems, judgeTime, nextGlobal, seedGlobal } from '../lib/answerTime'
 import { splitPrompt } from '../lib/splitPrompt'
 import { STUDY } from '../lib/studyConfig'
 import { useSwipe } from '../lib/useSwipe'
@@ -101,6 +102,11 @@ function clearParked() {
   } catch {
     /* ignore */
   }
+}
+
+/** The app isn't in front: another app or tab, a locked screen, or another window focused. */
+function isAway(): boolean {
+  return document.visibilityState === 'hidden' || !document.hasFocus()
 }
 
 /** Rough length of what has to be read before answering (for the slow-answer threshold). */
@@ -277,16 +283,55 @@ function Session({
   const left = plannedLeft(session) + (session.current?.kind === 'planned' ? 1 : 0)
   const repeats = repeatsLeft(session)
 
-  /** Time from showing the card to "הצג תשובה" (response-time setting). */
+  /**
+   * Time from showing the card to "הצג תשובה" (response-time setting), counting only time with
+   * the app in front: time in another app or tab, or with the screen locked, is left out.
+   */
   const shownAt = useRef(Date.now())
   const answerMs = useRef<number | undefined>(undefined)
+  /** Time away from the app while this card was on screen, and since when it's away now. */
+  const awayMs = useRef(0)
+  const awaySince = useRef<number | null>(null)
   useEffect(() => {
     shownAt.current = Date.now()
     answerMs.current = undefined
+    awayMs.current = 0
+    awaySince.current = isAway() ? Date.now() : null
   }, [session.shownCount])
+  useEffect(() => {
+    const update = () => {
+      const now = Date.now()
+      if (isAway()) awaySince.current ??= now
+      else if (awaySince.current !== null) {
+        awayMs.current += now - awaySince.current
+        awaySince.current = null
+      }
+    }
+    document.addEventListener('visibilitychange', update)
+    window.addEventListener('blur', update)
+    window.addEventListener('focus', update)
+    window.addEventListener('pagehide', update)
+    return () => {
+      document.removeEventListener('visibilitychange', update)
+      window.removeEventListener('blur', update)
+      window.removeEventListener('focus', update)
+      window.removeEventListener('pagehide', update)
+    }
+  }, [])
   const markRevealed = () => {
-    if (answerMs.current === undefined) answerMs.current = Date.now() - shownAt.current
+    if (answerMs.current !== undefined) return
+    const now = Date.now()
+    const away = awayMs.current + (awaySince.current !== null ? now - awaySince.current : 0)
+    answerMs.current = Math.max(0, now - shownAt.current - away)
   }
+
+  // The average answer time over all cards (this device); first time: from this deck's cards.
+  useEffect(() => {
+    if (getGlobalAnswerMs() !== undefined) return
+    const seed = seedGlobal(cards.filter((c) => c.type === 'basic' || c.type === 'cloze').map((c) => c.lastAnswerMs))
+    if (seed !== undefined) setGlobalAnswerMs(seed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const variantIndex = current?.variants?.length ? nextVariant(current.variants.length, current.lastVariant) : 0
   const variant = current?.type === 'problem' ? current.variants?.[variantIndex] : undefined
@@ -380,14 +425,23 @@ function Session({
       // Before saving the new progress: the scheduler needs the mastery the card was shown with.
       const next = rateCurrent(session, r, info, now)
       if (prev.seenInRound < plan.round) newlySeen.current++
-      const progress = applyRating(prev, r, plan.round, now, {
+      const timing = {
         answerMs: answerMs.current,
+        textLength: questionLength(current),
+        items: answerItems(current),
+        typicalMs: prev.lastAnswerMs,
+        globalMs: getGlobalAnswerMs(),
+      }
+      const progress = applyRating(prev, r, plan.round, now, {
+        ...timing,
         slowGoodAsHard,
         cardType: current.type,
-        textLength: questionLength(current),
-        previousMs: prev.lastAnswerMs,
         countLapse: session.current?.kind !== 'final',
       })
+      // Basic and cloze answers (not "away" ones) feed the all-cards average.
+      if ((current.type === 'basic' || current.type === 'cloze') && timing.answerMs !== undefined && judgeTime(timing).verdict !== 'away') {
+        setGlobalAnswerMs(nextGlobal(timing.globalMs, timing.answerMs))
+      }
       written.current.set(current.id, progress)
 
       const patch: Partial<Card> = { ...progress }

@@ -52,10 +52,13 @@
  *           (no lapse for the closing showing at the end of a session)
  *   hard  → unchanged
  *   good  → + 1 (a slow "טוב" counts as "קשה", if enabled; not for problem/image
- *           cards. Slow = ≥ 20 s, more for long cards or cards that took long before)
+ *           cards. Slow = clearly beyond the card's own normal time, with more time for
+ *           answers with more to recall; never on its first timed answer, and not when
+ *           the person had left; see lib/answerTime)
  *   easy  → + 2 (max 5)
  */
 import { adaptNewShare, baseNewShare, effectiveLevel, examInfo, isLeech, isWeakNow, lapsesSinceEdit, type ExamPhase } from './effective'
+import { judgeTime } from './answerTime'
 import { STUDY } from './studyConfig'
 import type { Card, CardProgress, Rating, SessionSize, StudyMode } from './types'
 
@@ -555,36 +558,28 @@ export function isRoundComplete(cards: Pick<SchedCard, 'seenInRound'>[], round: 
 /* ───────────────────────── Grading ───────────────────────── */
 
 export interface RatingOptions {
-  /** ms from showing the card to "הצג תשובה". */
+  /** Active ms from showing the card to "הצג תשובה" (time in other apps excluded). */
   answerMs?: number
   /** Response-time setting: a slow "טוב" counts as "קשה" for mastery. */
   slowGoodAsHard?: boolean
   cardType?: Card['type']
-  /** Length of the question text (long cards get more time). */
+  /** Length of the question text (reading time). */
   textLength?: number
-  /** The card's previous answer time (a card that always takes long isn't "slow"). */
-  previousMs?: number
+  /** Things the answer asks to recall (lib/answerTime answerItems). */
+  items?: number
+  /** The card's normal answer time so far (its stored lastAnswerMs). */
+  typicalMs?: number
+  /** Average answer time over all cards, to tell "slow" from "left to do something else". */
+  globalMs?: number
   /** false = a "שוב" doesn't count as a lapse (the closing showing at the end of a session). */
   countLapse?: boolean
 }
 
-/** When a "טוב" counts as slow: 20 s, + time for long text, ≥ 1.5× the card's last time, ≤ 60 s. */
-export function slowThreshold(textLength = 0, previousMs?: number): number {
-  const byLength = STUDY.slowGoodMs + Math.max(0, textLength - STUDY.slowGoodFreeChars) * STUDY.slowGoodMsPerChar
-  const byHistory = previousMs !== undefined ? previousMs * STUDY.slowGoodVsPrevious : 0
-  return Math.min(STUDY.slowGoodMaxMs, Math.max(byLength, byHistory))
-}
-
-/** True when a "טוב" counts as "קשה" for mastery because it was slow. */
-export function isSlowGood(rating: Rating, { answerMs, slowGoodAsHard = false, cardType, textLength, previousMs }: RatingOptions): boolean {
-  return (
-    slowGoodAsHard &&
-    rating === 'good' &&
-    answerMs !== undefined &&
-    answerMs >= slowThreshold(textLength, previousMs) &&
-    cardType !== 'problem' &&
-    cardType !== 'image'
-  )
+/** True when a "טוב" counts as "קשה" for mastery because it was slow (lib/answerTime). */
+export function isSlowGood(rating: Rating, opts: RatingOptions): boolean {
+  const { slowGoodAsHard = false, cardType } = opts
+  if (!slowGoodAsHard || rating !== 'good' || cardType === 'problem' || cardType === 'image') return false
+  return judgeTime(opts).verdict === 'slow'
 }
 
 export type RatedProgress = CardProgress & { lapsesSinceEdit: number; lastAnswerMs?: number }
@@ -605,7 +600,9 @@ export function applyRating(
     seenInRound: Math.max(card.seenInRound, round),
     lapsesSinceEdit: lapsesSinceEdit(card),
   }
-  if (opts.answerMs !== undefined) base.lastAnswerMs = Math.round(Math.min(STUDY.maxAnswerMs, Math.max(0, opts.answerMs)))
+  // lastAnswerMs keeps the card's NORMAL time (a running average), not just the last one.
+  const timing = judgeTime(opts)
+  if (timing.typicalMs !== undefined) base.lastAnswerMs = timing.typicalMs
   switch (isSlowGood(rating, opts) ? 'hard' : rating) {
     case 'again':
       if (opts.countLapse === false) return { ...base, mastery: Math.floor(card.mastery / 2) }

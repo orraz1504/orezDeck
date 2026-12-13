@@ -119,7 +119,7 @@ function sessionAfter(cards: SimCard[], deck: Deck, now: number, rand: () => num
     const closing = s.current.kind === 'final'
     const { rating, ms } = answer(c, now, rand)
     s = rateCurrent(s, rating, info, now, rand)
-    const opts = { answerMs: ms, slowGoodAsHard: true, cardType: c.type, textLength: 60, previousMs: c.lastAnswerMs, countLapse: !closing }
+    const opts = { answerMs: ms, slowGoodAsHard: true, cardType: c.type, textLength: 60, typicalMs: c.lastAnswerMs, countLapse: !closing }
     Object.assign(c, applyRating(c, rating, plan.round, now, opts))
     now += CARD_MS
     answers++

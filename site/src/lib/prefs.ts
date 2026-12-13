@@ -40,7 +40,7 @@ export const setSwipePref = swipe.set
 export const useSwipePref = swipe.use
 
 const slowGood = boolPref('kartisiyot.slowGoodAsHard', true)
-/** Response time: a "טוב" after 20 s or more counts as "קשה" for mastery (on by default). */
+/** Response time: a slow "טוב" counts as "קשה" for mastery (on by default; see lib/answerTime). */
 export const setSlowGoodPref = slowGood.set
 export const useSlowGoodPref = slowGood.use
 
@@ -84,4 +84,29 @@ export function useDeckCategory(deckId: string | undefined): [string | null, (ta
     () => (deckId ? (categories[deckId] ?? null) : null),
   )
   return [typeof tag === 'string' ? tag : null, (t) => deckId && setDeckCategory(deckId, t)]
+}
+
+/* ── Average answer time over all cards (this device) ──
+ * The yardstick for "left to do something else" (lib/answerTime awayLimit). */
+const GLOBAL_TIME_KEY = 'kartisiyot.globalAnswerMs'
+let globalAnswerMs: number | undefined = (() => {
+  try {
+    const v = Number(localStorage.getItem(GLOBAL_TIME_KEY))
+    return Number.isFinite(v) && v > 0 ? v : undefined
+  } catch {
+    return undefined
+  }
+})()
+
+export function getGlobalAnswerMs(): number | undefined {
+  return globalAnswerMs
+}
+
+export function setGlobalAnswerMs(ms: number) {
+  globalAnswerMs = ms
+  try {
+    localStorage.setItem(GLOBAL_TIME_KEY, String(Math.round(ms)))
+  } catch {
+    /* ignore: kept in memory */
+  }
 }
