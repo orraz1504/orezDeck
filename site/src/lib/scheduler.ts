@@ -23,8 +23,9 @@
  *
  * ORDER — three candidate lists, shuffled anew every session:
  *   priority — "שוב"-last cards, weakest first.
- *   reviews  — other seen cards, weakest (effective) first; random within a
- *              level, or least recently seen first in the exam's last 48 hours.
+ *   reviews  — other seen cards: the weak ones (effective mastery ≤ 2) first, then
+ *              the rest, random within each (so rounds don't repeat one order); in
+ *              the exam's last 48 hours weakest level first, least recently seen first.
  *   fresh    — never-seen cards, random.
  *   Cards seen in the last 30 minutes go to the end of `reviews` (used only if needed).
  *   The next planned card is picked on the fly (pickPlanned): priority first,
@@ -57,7 +58,7 @@
  *           the person had left; see lib/answerTime)
  *   easy  → + 2 (max 5)
  */
-import { adaptNewShare, baseNewShare, effectiveLevel, examInfo, isLeech, isWeakNow, lapsesSinceEdit, type ExamPhase } from './effective'
+import { adaptNewShare, baseNewShare, effectiveLevel, effectiveMastery, examInfo, isLeech, isWeakNow, lapsesSinceEdit, type ExamPhase } from './effective'
 import { judgeTime } from './answerTime'
 import { STUDY } from './studyConfig'
 import type { Card, CardProgress, Rating, SessionSize, StudyMode } from './types'
@@ -88,11 +89,20 @@ export function shuffle<T>(items: T[], rand: () => number = Math.random): T[] {
   return out
 }
 
-/** Weakest (effective) first; within a level random, or least recently seen first in the refresh phase. */
+/**
+ * Weak cards (effective mastery ≤ weakMaxMastery) first, then the rest, each part in random order.
+ * Two tiers on purpose, not a strict level-by-level sort: a strict sort repeated each round's
+ * order (hard cards always first, and cards that faded together stayed together), and every card
+ * is seen once a round anyway. In the exam's last 48 hours (refresh): weakest level first, least
+ * recently seen first within a level.
+ */
 function weakestFirst(cards: SchedCard[], now: number, phase: ExamPhase, rand: () => number): SchedCard[] {
-  const level = new Map(cards.map((c) => [c.id, effectiveLevel(c, now, phase)]))
-  const byAge = phase === 'refresh'
-  return shuffle(cards, rand).sort((a, b) => level.get(a.id)! - level.get(b.id)! || (byAge ? (a.lastSeen ?? 0) - (b.lastSeen ?? 0) : 0))
+  if (phase === 'refresh') {
+    const level = new Map(cards.map((c) => [c.id, effectiveLevel(c, now, phase)]))
+    return shuffle(cards, rand).sort((a, b) => level.get(a.id)! - level.get(b.id)! || (a.lastSeen ?? 0) - (b.lastSeen ?? 0))
+  }
+  const weak = (c: SchedCard) => (effectiveMastery(c, now, phase) <= STUDY.weakMaxMastery ? 0 : 1)
+  return shuffle(cards, rand).sort((a, b) => weak(a) - weak(b))
 }
 
 /* ───────────────────────── Planning ───────────────────────── */

@@ -177,7 +177,7 @@ describe('planSession — pools', () => {
 })
 
 describe('planSession — order', () => {
-  it('"again" first, then weakest (effective), with one new card in four', () => {
+  it('"again" first, then the weak (effective ≤ 2), then the rest, with one new card in four', () => {
     const cards = [
       seen({ id: 'again', mastery: 4, lastRating: 'again' }),
       seen({ id: 'm0', mastery: 0 }),
@@ -189,9 +189,24 @@ describe('planSession — order', () => {
     ]
     for (let seed = 1; seed <= 10; seed++) {
       const ids = planSession(cards, 1, 'all', 'all', { now: NOW, rand: seeded(seed), partial: true }).ids
-      expect(ids).toEqual(['again', 'm0', 'm1', 'm5stale', ids[4], 'm5', ids[6]])
+      expect(ids[0]).toBe('again')
+      expect(ids.slice(1, 4).sort()).toEqual(['m0', 'm1', 'm5stale'])
+      expect(ids[5]).toBe('m5')
       expect([ids[4], ids[6]].sort()).toEqual(['new1', 'new2'])
     }
+  })
+
+  it("doesn't repeat one order every round: random within the weak and the strong cards", () => {
+    const cards = [
+      ...[0, 1, 2].map((m) => seen({ id: `weak${m}`, mastery: m })),
+      ...[3, 4, 5, 3, 4, 5].map((m, i) => seen({ id: `strong${i}`, mastery: m })),
+    ]
+    const orders = [1, 2, 3, 4, 5, 6].map((seed) => planSession(cards, 1, 'all', 'all', { now: NOW, rand: seeded(seed), partial: true }).ids)
+    for (const ids of orders) expect(ids.slice(0, 3).every((id) => id.startsWith('weak'))).toBe(true)
+    expect(new Set(orders.map((ids) => ids.slice(0, 3).join())).size).toBeGreaterThan(1)
+    expect(new Set(orders.map((ids) => ids.slice(3).join())).size).toBeGreaterThan(1)
+    // A mastery-5 card can come before a mastery-3 one.
+    expect(orders.some((ids) => ids.indexOf('strong2') < ids.indexOf('strong0'))).toBe(true)
   })
 
   it('shuffles: the order changes between sessions', () => {
