@@ -1,5 +1,5 @@
 import { deleteField } from 'firebase/firestore'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CardFace, ProblemPrompt, ProblemSteps, type AnswerImagePreview } from '../components/CardFace'
 import { Icon } from '../components/Icon'
@@ -9,6 +9,7 @@ import { addCards, applyDeletion, applyNotePlan, deleteImages, newId, saveImage,
 import { ALLOWED_IMAGE_TYPES, compressImageSet, type CompressedSet } from '../lib/image'
 import { clozeIndices, wrapCloze } from '../lib/cloze'
 import { carryFields, detachCloze, staleKeys } from '../lib/convertCard'
+import { orderTags, recentTags, recordTags } from '../lib/recentTags'
 import { goBack, leaveToStudy, returnPath } from '../lib/nav'
 import { changesContent, planCardDeletion, planClozeNote, resetLeechOnEdit } from '../lib/notes'
 import { CARD_TYPE_LABEL, type Card, type CardType, type ProblemVariant } from '../lib/types'
@@ -88,7 +89,10 @@ function CardEditor() {
     return () => window.removeEventListener('paste', onPaste)
   })
 
-  const allTags = useMemo(() => [...new Set(cards.flatMap((c) => c.tags))], [cards])
+  // Tag suggestions for the deck the card goes to: most recently used first.
+  const { cards: destCards } = useCards(targetDeck)
+  // Read on every render (cheap), so "שמירה והוספת עוד" shows the tags just used first.
+  const allTags = orderTags(destCards, recentTags(targetDeck))
   const clozeNums = clozeIndices(text)
 
   // Gone (deleted elsewhere): back to the session it was opened from, or to the deck.
@@ -144,6 +148,7 @@ function CardEditor() {
       }
       // Its other cloze cards still use the picture, unless this card just left the text.
       const sharesNote = (c: Card) => type === 'cloze' && !!existing?.noteId && c.noteId === existing.noteId
+      recordTags(dest, tags)
       if (dropPicture && !cards.some((c) => c.imageId === oldPicture && c.id !== existing?.id && !sharesNote(c))) deleteImages([oldPicture])
       if (addAnother) {
         setFront('')

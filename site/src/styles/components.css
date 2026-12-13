@@ -680,6 +680,38 @@ input.input[type='time'] {
   border-color: var(--accent);
 }
 
+/* Tag suggestions under the field: tap to add (most recently used first) */
+.tag-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag--pick,
+.tag--more {
+  border: 1px solid var(--line2);
+  background: var(--surface);
+  cursor: pointer;
+  min-height: 34px;
+  font: inherit;
+  font-size: 0.8125rem;
+}
+
+.tag--pick:hover,
+.tag--more:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.tag--pick span {
+  color: var(--ink3);
+}
+
+.tag--more {
+  border-style: dashed;
+  color: var(--ink3);
+}
+
 /* ───────────────────────── Lists ───────────────────────── */
 
 .list {

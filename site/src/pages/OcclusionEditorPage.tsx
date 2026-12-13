@@ -10,6 +10,7 @@ import { overlapRatio } from '../lib/ocr/labels'
 import { finalMasks, masksFromDetected } from '../lib/ocr/review'
 import { planCardDeletion, planOcclusionNote } from '../lib/notes'
 import { detachCloze } from '../lib/convertCard'
+import { orderTags, recentTags, recordTags } from '../lib/recentTags'
 import { DEFAULT_PROMPT, targetsOf } from '../lib/occlusion'
 import { MAX_EXTRA, MAX_HINT, MAX_LABEL, MAX_MASK_NOTE, MAX_MASKS, type Mask, type OcclusionMode, type RevealStyle } from '../lib/types'
 import { useIsDesktop, useMedia } from '../lib/useMedia'
@@ -370,6 +371,7 @@ function OcclusionEditor() {
     if (pending && imageId && !cards.some((c) => c.imageId === imageId && c.noteId !== noteId)) {
       deleteImages([imageId])
     }
+    recordTags(deckId, tags)
     // Converted from another card type: the image card replaces it.
     if (replacing) {
       const detach = detachCloze(replacing, cards)
@@ -624,9 +626,10 @@ function OcclusionEditor() {
     </details>
   )
 
+  const tagSuggestions = orderTags(cards, recentTags(deckId))
   const tagsField = (
     <Field label="תגיות">
-      <TagInput tags={tags} onChange={setTags} />
+      <TagInput tags={tags} onChange={setTags} suggestions={tagSuggestions} />
     </Field>
   )
 

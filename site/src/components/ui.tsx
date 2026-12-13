@@ -333,46 +333,78 @@ export function Field({
   )
 }
 
+/** How many suggestions show before "עוד". */
+const QUICK_TAGS = 10
+
+/**
+ * Tags of a card: typed (Enter or comma adds), or tapped from the suggestions under the field,
+ * which come in the order given (the editors put the most recently used first) and narrow down
+ * while typing.
+ */
 export function TagInput({ tags, onChange, suggestions = [] }: { tags: string[]; onChange: (t: string[]) => void; suggestions?: string[] }) {
   const [draft, setDraft] = useState('')
+  const [showAll, setShowAll] = useState(false)
   const commit = () => {
-    const t = draft.trim().replace(/,$/, '')
+    const t = draft.trim().replace(/,$/, '').trim()
     if (t && !tags.includes(t)) onChange([...tags, t])
     setDraft('')
   }
+  const q = draft.trim().toLowerCase()
+  const open = suggestions.filter((s) => !tags.includes(s) && (!q || s.toLowerCase().includes(q)))
+  const shown = showAll || q ? open : open.slice(0, QUICK_TAGS)
   return (
-    <div className="tag-input">
-      {tags.map((t) => (
-        <Tag key={t} onRemove={() => onChange(tags.filter((x) => x !== t))}>
-          {t}
-        </Tag>
-      ))}
-      <input
-        value={draft}
-        dir="auto"
-        list="tag-suggestions"
-        enterKeyHint="done"
-        autoComplete="off"
-        autoCapitalize="none"
-        placeholder={tags.length ? '' : 'הוסף תגית…'}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ',') {
-            e.preventDefault()
-            commit()
-          } else if (e.key === 'Backspace' && !draft && tags.length) {
-            onChange(tags.slice(0, -1))
-          }
-        }}
-        onBlur={commit}
-      />
-      <datalist id="tag-suggestions">
-        {suggestions
-          .filter((s) => !tags.includes(s))
-          .map((s) => (
-            <option key={s} value={s} />
+    <div className="stack" style={{ gap: 8 }}>
+      <div className="tag-input">
+        {tags.map((t) => (
+          <Tag key={t} onRemove={() => onChange(tags.filter((x) => x !== t))}>
+            {t}
+          </Tag>
+        ))}
+        <input
+          value={draft}
+          dir="auto"
+          enterKeyHint="done"
+          autoComplete="off"
+          autoCapitalize="none"
+          aria-label="הוספת תגית"
+          placeholder={tags.length ? '' : 'הוסף תגית…'}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ',') {
+              e.preventDefault()
+              commit()
+            } else if (e.key === 'Backspace' && !draft && tags.length) {
+              onChange(tags.slice(0, -1))
+            }
+          }}
+          onBlur={commit}
+        />
+      </div>
+      {shown.length > 0 && (
+        <div className="tag-picks" role="group" aria-label="תגיות אחרונות">
+          {shown.map((s) => (
+            <button
+              key={s}
+              type="button"
+              className="tag tag--pick"
+              // Keeps the field focused, so its blur doesn't add the half-typed text as a tag.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onChange([...tags, s])
+                setDraft('')
+              }}
+            >
+              <span aria-hidden="true">+</span>
+              <bdi>{s}</bdi>
+            </button>
           ))}
-      </datalist>
+          {!showAll && !q && open.length > QUICK_TAGS && (
+            <button type="button" className="tag tag--more" onMouseDown={(e) => e.preventDefault()} onClick={() => setShowAll(true)}>
+              עוד {open.length - QUICK_TAGS}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }
