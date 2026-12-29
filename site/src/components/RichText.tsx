@@ -8,7 +8,7 @@
  * (not dir="auto", which goes by the first letter only), and arrows are mirrored
  * where they run right-to-left (see lib/bidi).
  */
-import { Fragment, memo, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, type ReactNode } from 'react'
 import { applyEdits, ARROW_CHARS, arrowEdits, guessDir, ISOLATE, plainBidi, type BidiEdit, type Dir } from '../lib/bidi'
 import { replaceClozes } from '../lib/cloze'
 // KaTeX loads lazily (with mhchem for \ce{H2O}, \pu{12 mL}); see katexLoader.
@@ -19,7 +19,12 @@ export interface ClozeOptions {
   active?: number
   /** Question side hides the active cloze; answer side highlights it. */
   revealed: boolean
+  /** Keep the {{c1::…}} markers around the rendered content (Anki export). */
+  source?: boolean
 }
+
+/** Replaces how formulas become HTML (exports: MathML or MathJax source instead of KaTeX's HTML). */
+export const MathHtml = createContext<((tex: string, display: boolean) => string) | null>(null)
 
 interface Props {
   text: string | undefined | null
@@ -74,7 +79,7 @@ const P_RUN = '\u0005'
 interface Ctx {
   display: string[]
   inline: string[]
-  clozes: { content: string; hint?: string; state: 'plain' | 'hidden' | 'revealed' }[]
+  clozes: { index: number; content: string; hint?: string; state: 'plain' | 'hidden' | 'revealed' | 'source' }[]
   /** Groups of neighbouring math pieces, shown together left-to-right. */
   runs: string[]
   inlineOnly: boolean
@@ -97,8 +102,8 @@ function extract(text: string, cloze: ClozeOptions | undefined, ctx: Ctx): strin
     .replace(/\r\n?/g, '\n')
     .replace(/\\\$/g, P_DOLLAR)
   const withClozes = replaceClozes(s, ({ index: idx, content, hint }) => {
-    const state = cloze?.active === undefined || idx !== cloze.active ? 'plain' : cloze.revealed ? 'revealed' : 'hidden'
-    ctx.clozes.push({ content: extractMath(content, ctx), hint, state })
+    const state = cloze?.source ? 'source' : cloze?.active === undefined || idx !== cloze.active ? 'plain' : cloze.revealed ? 'revealed' : 'hidden'
+    ctx.clozes.push({ index: idx, content: extractMath(content, ctx), hint, state })
     return `${P_CLOZE}${ctx.clozes.length - 1}${P_CLOZE}`
   })
   return extractMath(withClozes, ctx)
@@ -119,11 +124,12 @@ const INLINE_TOKEN = new RegExp(
 )
 
 function Math({ tex, display }: { tex: string; display: boolean }) {
+  const toHtml = useContext(MathHtml) ?? renderTex
   return (
     <span
       dir="ltr"
       className={display ? 'math math-block' : 'math math-inline'}
-      dangerouslySetInnerHTML={{ __html: renderTex(tex, display) }}
+      dangerouslySetInnerHTML={{ __html: toHtml(tex, display) }}
     />
   )
 }
@@ -171,6 +177,14 @@ function inline(text: string, ctx: Ctx, keyBase: string, grouped = false): React
           <span key={key} className="cloze cloze--blank" dir={hint?.dir ?? 'auto'}>
             {hint ? `[ ${hint.text} ]` : '[ … ]'}
           </span>,
+        )
+      } else if (c.state === 'source') {
+        out.push(
+          <Fragment key={key}>
+            {`{{c${c.index}::`}
+            {inline(c.content, ctx, key)}
+            {c.hint ? `::${c.hint}}}` : '}}'}
+          </Fragment>,
         )
       } else if (c.state === 'revealed') {
         out.push(

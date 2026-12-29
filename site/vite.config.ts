@@ -74,6 +74,8 @@ function serviceWorker(): Plugin {
         !(f.endsWith('.woff2') && /(cyrillic|greek|vietnamese)/.test(f)) &&
         // OCR files (~6 MB) load only when used; the service worker caches them then.
         !f.startsWith('ocr/') &&
+        // SQLite (~700 KB), only for the Anki export: same.
+        !f.endsWith('.wasm') &&
         f !== 'sw.js'
       const files = [
         'index.html',

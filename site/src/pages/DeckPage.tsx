@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { CardRow } from '../components/CardRow'
 import { DeckFormSheet } from '../components/DeckFormSheet'
+import { ExportSheet } from '../components/ExportSheet'
 import {
   Button,
   Chip,
@@ -56,6 +57,7 @@ export function DeckPage() {
   const [pickedTag, setTag] = useDeckCategory(deckId)
   const [limit, setLimit] = useState(PAGE)
   const [editing, setEditing] = useState(false)
+  const [exporting, setExporting] = useState(false)
   // Select mode: null = off; otherwise the ids of the ticked cards.
   const [selected, setSelected] = useState<Set<string> | null>(null)
   const lastToggled = useRef<number | null>(null)
@@ -201,6 +203,9 @@ export function DeckPage() {
       <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
         ביטול
       </Button>
+      <Button size="sm" onClick={() => setExporting(true)} disabled={!selectedCards.length}>
+        ייצוא
+      </Button>
       <Button size="sm" variant="danger" onClick={onDeleteSelected} disabled={!selectedCards.length || deleting}>
         מחיקה
       </Button>
@@ -215,7 +220,7 @@ export function DeckPage() {
         { label: 'ייבוא כרטיסים', to: `/deck/${deckId}/import` },
         { label: 'כרטיס הסתרת תמונה', to: `/deck/${deckId}/occlusion/new` },
         { label: 'הסתרת תמונות אוטומטית', to: `/deck/${deckId}/auto-occlusion` },
-        ...(cards.length > 0 ? [{ label: 'בחירת כרטיסים למחיקה', onClick: startSelect }] : []),
+        ...(cards.length > 0 ? [{ label: 'ייצוא ושיתוף', onClick: () => setExporting(true) }, { label: 'בחירת כרטיסים', onClick: startSelect }] : []),
         { label: 'מחיקת החפיסה', onClick: onDelete, danger: true },
       ]}
     />
@@ -509,6 +514,17 @@ export function DeckPage() {
       </div>
 
       {toast}
+      {exporting && cards.length > 0 && (
+        <ExportSheet
+          deck={deck}
+          scopes={[
+            ...(selectedCards.length ? [{ key: 'selected', label: 'הנבחרים', cards: selectedCards }] : []),
+            ...(scopeTag ? [{ key: 'tag', label: scopeTag, cards: scoped }] : []),
+            { key: 'all', label: 'כל החפיסה', cards },
+          ]}
+          onClose={() => setExporting(false)}
+        />
+      )}
       {editing && <DeckFormSheet deck={deck} onClose={() => setEditing(false)} />}
     </>
   )

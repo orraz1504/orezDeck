@@ -29,5 +29,7 @@ export function useKatexReady(): boolean {
       return () => listeners.delete(l)
     },
     () => katex !== null,
+    // Rendering to a string (export).
+    () => katex !== null,
   )
 }
